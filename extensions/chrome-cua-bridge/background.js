@@ -484,7 +484,7 @@ async function sendSyncArmedTabs() {
   postNativeSafe({
     type: 'sync_armed_tabs',
     extensionId: chrome.runtime.id,
-    version: '1.3.2',
+    version: '1.3.3',
     autopilotAllTabs,
     ts: Date.now(),
     tabs: list,
@@ -543,7 +543,7 @@ function disconnectNativeIfIdle() {
       nativePort.postMessage({
         type: 'sync_armed_tabs',
         extensionId: chrome.runtime.id,
-        version: '1.3.2',
+        version: '1.3.3',
         ts: Date.now(),
         tabs: [],
         armedTabs: []
@@ -679,7 +679,7 @@ async function ensureContentAgentLoaded(tabId) {
     target: { tabId },
     func: () => Boolean(
       window.__prismCuaContentAgent &&
-      window.__prismCuaContentAgent.version === '1.3.2' &&
+      window.__prismCuaContentAgent.version === '1.3.3' &&
       typeof window.__prismCuaContentAgent.startElementPicker === 'function'
     )
   });
@@ -874,7 +874,7 @@ async function handleNativeMessage(msg) {
       ok: true,
       pong: true,
       extensionId: chrome.runtime.id,
-      version: '1.3.2',
+      version: '1.3.3',
       autopilotAllTabs,
       armedCount: list.length,
       tabs: list,
@@ -1153,7 +1153,7 @@ async function probeNativeHostTransient() {
     });
 
     try {
-      tempPort.postMessage({ type: 'get_status', id: 'probe-1', extensionId: chrome.runtime.id, version: '1.3.2', ts: Date.now() });
+      tempPort.postMessage({ type: 'get_status', id: 'probe-1', extensionId: chrome.runtime.id, version: '1.3.3', ts: Date.now() });
     } catch {}
 
     setTimeout(() => {
@@ -1241,7 +1241,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       postNativeSafe({
         type: 'heartbeat',
         extensionId: chrome.runtime.id,
-        version: '1.3.2',
+        version: '1.3.3',
         autopilotAllTabs,
         ts: Date.now(),
         armedCount: list.length,
@@ -1291,7 +1291,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         reason: 'USER_ESC_ABORTED',
         tabId: senderTabId,
         extensionId: chrome.runtime.id,
-        version: '1.3.2',
+        version: '1.3.3',
         ts: Date.now()
       });
       if (sent) {
@@ -1324,7 +1324,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({
         ok: true,
         extensionId: chrome.runtime.id,
-        version: '1.3.2',
+        version: '1.3.3',
         autopilotAllTabs,
         activeTab: activeTab
           ? {
