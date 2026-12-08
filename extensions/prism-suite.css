@@ -2026,3 +2026,17 @@ html[data-ag-prism-hidden="1"] #ag-ps-mascot-dock * {
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
   font-size: 12px;
 }
+
+/* 防止 Electron 顶栏或无框拖拽区吞掉悬浮面板、胶囊、菜单与横幅的点击事件（受 #441 启发） */
+#ag-ps-popover,
+#ag-ps-outline,
+#ag-ps-jump-toast,
+#ag-ps-tooltip,
+#ag-ps-file-card-menu,
+#ag-ps-autoswitch-banner,
+.ag-ps-tb-btn,
+.ag-ps-update-pill {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+

@@ -469,6 +469,21 @@ export function extractCredentialRefreshHash(rawInput, depth = 0) {
 
 function collectEmailsFromParsedObject(obj, outSet, depth = 0) {
   if (!obj || typeof obj !== 'object' || depth > 4) return;
+  if (obj.kind === WSL_CRED_ENVELOPE_KIND) {
+    for (const b64Field of [obj.oauthTokenB64, obj.userScopeB64]) {
+      if (typeof b64Field === 'string' && b64Field.trim()) {
+        let envBuf = null;
+        try {
+          envBuf = Buffer.from(b64Field.trim(), 'base64');
+          collectEmailsFromInput(envBuf, outSet, depth + 1);
+        } catch {
+          // ignore malformed base64 envelope field
+        } finally {
+          if (envBuf) envBuf.fill(0);
+        }
+      }
+    }
+  }
   if (typeof obj.data === 'string' && obj.data.length > 16) {
     let innerBuf = null;
     try {
@@ -877,7 +892,7 @@ export function createAccountVault(options = {}) {
   }
 
   function runCmdAsync(cmd, args, { input = '', timeoutMs = 20000, cwd, env } = {}) {
-    if (typeof opts.runCmd === 'function') {
+    if (typeof options.runCmd === 'function') {
       return Promise.resolve(runCmd(cmd, args, { input, timeoutMs, cwd, env }));
     }
     return new Promise((resolve) => {
@@ -1526,7 +1541,7 @@ export function createAccountVault(options = {}) {
     }
   }
 
-  function swapActiveFromSaved(accountId, { expectedTargetEmail = '', backupCurrentToId = '' } = {}) {
+  function swapActiveFromSaved(accountId, { expectedTargetEmail = '', backupCurrentToId = '', expectedBackupEmail = '' } = {}) {
     const cleanTargetId = sanitizeAccountId(accountId);
     const prevRaw = readActiveRaw();
     let targetBuf = null;
@@ -1535,6 +1550,7 @@ export function createAccountVault(options = {}) {
     let activeSlotMutated = false;
 
     try {
+      const wantBackupEmail = normalizeEmailCandidate(expectedBackupEmail);
       const isWinCred = backendInfo.backend === 'win32-credman' || backendInfo.backend === 'wsl-wincred';
       if (isWinCred && allowBatch) {
         const ops = [];
@@ -1550,6 +1566,12 @@ export function createAccountVault(options = {}) {
             throw Object.assign(
               new Error(`安全拦截：当前活跃凭据存在嵌合体多身份冲突 (${prevMeta.chimeraEmails.join(' vs ')})，已中止切换前自动备份防止污染健康槽位`),
               { code: 'CHIMERA_CREDENTIAL_CONFLICT', chimeraEmails: prevMeta.chimeraEmails }
+            );
+          }
+          if (wantBackupEmail && prevMeta.email && prevMeta.email !== wantBackupEmail) {
+            throw Object.assign(
+              new Error(`切换前活跃凭据邮箱 (${prevMeta.email}) 与待备份槽位 (${wantBackupEmail}) 不符，已中止防错槽覆盖`),
+              { code: 'EMAIL_MISMATCH', actualEmail: prevMeta.email, expectedBackupEmail: wantBackupEmail }
             );
           }
           prevHash = fingerprintBuffer(prevRaw.buf);
@@ -1581,6 +1603,12 @@ export function createAccountVault(options = {}) {
             throw Object.assign(
               new Error(`安全拦截：当前活跃凭据存在嵌合体多身份冲突 (${prevMeta.chimeraEmails.join(' vs ')})，已中止切换前自动备份防止污染健康槽位`),
               { code: 'CHIMERA_CREDENTIAL_CONFLICT', chimeraEmails: prevMeta.chimeraEmails }
+            );
+          }
+          if (wantBackupEmail && prevMeta.email && prevMeta.email !== wantBackupEmail) {
+            throw Object.assign(
+              new Error(`切换前活跃凭据邮箱 (${prevMeta.email}) 与待备份槽位 (${wantBackupEmail}) 不符，已中止防错槽覆盖`),
+              { code: 'EMAIL_MISMATCH', actualEmail: prevMeta.email, expectedBackupEmail: wantBackupEmail }
             );
           }
           const prevHash = fingerprintBuffer(prevRaw.buf);
@@ -1692,7 +1720,7 @@ export function createAccountVault(options = {}) {
 
   function providerSecretTargetName(cleanId) {
     return backendInfo.backend === 'wsl-wincred'
-      ? `${PRISM_WSL_PREFIX}${wslDistro}:provider:${cleanId}`
+      ? `${PRISM_WSL_PREFIX}${backendInfo.wslDistro || wslDistro}:provider:${cleanId}`
       : `${PRISM_PROVIDER_PREFIX}${cleanId}`;
   }
 
@@ -1786,7 +1814,35 @@ export function createAccountVault(options = {}) {
     const cleanId = sanitizeProviderSecretId(providerId);
     providerSecretRamCache.delete(cleanId);
     if (backendInfo.backend === 'win32-credman' || backendInfo.backend === 'wsl-wincred') {
-      return deleteWinCred(providerSecretTargetName(cleanId));
+      let deleted = deleteWinCred(providerSecretTargetName(cleanId));
+      // Mirror getProviderSecret cross-bridge so deleting from either Windows or WSL clears bridged secrets too
+      try {
+        if (backendInfo.backend === 'win32-credman') {
+          let discoveredTargets = [];
+          let listOk = false;
+          try {
+            const listed = invokeWinCred({ op: 'list_targets', filter: `${PRISM_WSL_PREFIX}*` });
+            if (Array.isArray(listed?.targets)) {
+              listOk = true;
+              const suffix = `:provider:${cleanId}`.toLowerCase();
+              discoveredTargets = listed.targets.filter(
+                (t) => typeof t === 'string' && t.toLowerCase().startsWith(PRISM_WSL_PREFIX.toLowerCase()) && t.toLowerCase().endsWith(suffix)
+              );
+            }
+          } catch {}
+          const candidates = discoveredTargets.length === 1
+            ? discoveredTargets
+            : !listOk
+              ? ['Ubuntu', 'Ubuntu-24.04', 'Ubuntu-22.04', 'Debian'].map((dName) => `${PRISM_WSL_PREFIX}${dName}:provider:${cleanId}`)
+              : [];
+          for (const candTarget of candidates) {
+            if (deleteWinCred(candTarget)) deleted = true;
+          }
+        } else {
+          if (deleteWinCred(`${PRISM_PROVIDER_PREFIX}${cleanId}`)) deleted = true;
+        }
+      } catch {}
+      return deleted;
     }
     if (backendInfo.backend === 'darwin-keychain') {
       return deleteKeychain('prism-suite-provider', cleanId);

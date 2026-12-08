@@ -457,17 +457,6 @@ export function createBrokerClient({
         (op === 'request_consent' ? consentTimeoutMs : defaultTimeoutMs)
     );
     const idempotencyKey = options.idempotencyKey ?? params?.idempotencyKey ?? '';
-    const nonce = crypto.randomBytes(16).toString('hex');
-
-    const headers = {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-      'Authorization': `Bearer ${config.token}`,
-      'X-Prism-Nonce': nonce
-    };
-    if (idempotencyKey) {
-      headers['Idempotency-Key'] = String(idempotencyKey);
-    }
 
     const isBrowserTarget = (p) => {
       if (p?.target === 'browser') return true;
@@ -486,19 +475,29 @@ export function createBrokerClient({
       wireAction = isBrowserTarget(params) ? 'browser_act' : 'desktop_act';
     }
 
-    const bodyStr = JSON.stringify({
-      ...params,
-      action: wireAction,
-      op,
-      command: op,
-      nonce,
-      ...(idempotencyKey ? { idempotencyKey: String(idempotencyKey) } : {}),
-      payload: params
-    });
-
     const endpointErrors = [];
     for (let i = 0; i < config.endpoints.length; i++) {
       const targetUrl = config.endpoints[i];
+      // Fresh nonce per endpoint attempt prevents NONCE_REPLAYED on multi-endpoint failover
+      const nonce = crypto.randomBytes(16).toString('hex');
+      const headers = {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'Authorization': `Bearer ${config.token}`,
+        'X-Prism-Nonce': nonce
+      };
+      if (idempotencyKey) {
+        headers['Idempotency-Key'] = String(idempotencyKey);
+      }
+      const bodyStr = JSON.stringify({
+        ...params,
+        action: wireAction,
+        op,
+        command: op,
+        nonce,
+        ...(idempotencyKey ? { idempotencyKey: String(idempotencyKey) } : {}),
+        payload: params
+      });
       let response;
       try {
         response = await fetchFn(targetUrl, {
@@ -509,6 +508,10 @@ export function createBrokerClient({
         });
       } catch (netErr) {
         endpointErrors.push(`${targetUrl}: ${String(netErr?.message || netErr).slice(0, 120)}`);
+        // Do not blindly replay a timed-out mutating act against a secondary bridge to the same broker
+        if (op === 'act' && (netErr?.name === 'TimeoutError' || netErr?.name === 'AbortError')) {
+          break;
+        }
         continue;
       }
 
@@ -635,18 +638,23 @@ export function createBrokerClient({
     setMouseMode: (mouseMode, opts = {}) =>
       request('set_mouse_mode', { mouseMode }, opts),
     observe: (params = {}, opts = {}) => request('observe', params, opts),
-    act: (step, meta = {}, opts = {}) =>
-      request(
+    act: (step, meta = {}, opts = {}) => {
+      const { timeoutMs: metaTimeoutMs, ...restMeta } = meta || {};
+      return request(
         'act',
         {
-          ...meta,
+          ...restMeta,
           step,
           actions: [step]
         },
         {
           ...opts,
-          idempotencyKey: opts.idempotencyKey ?? meta.idempotencyKey
+          ...(opts.timeoutMs !== undefined || metaTimeoutMs !== undefined
+            ? { timeoutMs: opts.timeoutMs ?? metaTimeoutMs }
+            : {}),
+          idempotencyKey: opts.idempotencyKey ?? restMeta.idempotencyKey
         }
-      )
+      );
+    }
   };
 }

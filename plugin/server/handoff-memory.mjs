@@ -540,16 +540,16 @@ function sanitizeStoredEntry(raw) {
     slot,
     slotTag,
     tags,
-    source: redactMemoryText(String(raw?.source || 'manual').slice(0, 32)),
-    summary: redactMemoryText(String(raw?.summary || '').trim().slice(0, 600)),
-    cwd: redactMemoryText(String(raw?.cwd || '').trim().slice(0, 300)),
-    gitBranch: redactMemoryText(String(raw?.gitBranch || '').trim().slice(0, 96)),
-    gitHead: redactMemoryText(String(raw?.gitHead || '').trim().slice(0, 24)),
+    source: redactMemoryText(String(raw?.source || 'manual')).slice(0, 32),
+    summary: redactMemoryText(String(raw?.summary || '').trim()).slice(0, 600),
+    cwd: redactMemoryText(String(raw?.cwd || '').trim()).slice(0, 300),
+    gitBranch: redactMemoryText(String(raw?.gitBranch || '').trim()).slice(0, 96),
+    gitHead: redactMemoryText(String(raw?.gitHead || '').trim()).slice(0, 24),
     gitDirtyCount: Math.max(0, Math.round(Number(raw?.gitDirtyCount) || 0)),
-    conversationPath: redactMemoryText(String(raw?.conversationPath || '').trim().slice(0, 240)),
-    verified: redactMemoryText(String(raw?.verified || '').trim().slice(0, 1200)),
-    nextAction: redactMemoryText(String(raw?.nextAction || '').trim().slice(0, 800)),
-    content: redactMemoryText(String(raw?.content || '').trim().slice(0, 2400)),
+    conversationPath: redactMemoryText(String(raw?.conversationPath || '').trim()).slice(0, 240),
+    verified: redactMemoryText(String(raw?.verified || '').trim()).slice(0, 1200),
+    nextAction: redactMemoryText(String(raw?.nextAction || '').trim()).slice(0, 800),
+    content: redactMemoryText(String(raw?.content || '').trim()).slice(0, 2400),
     tainted,
     visibility: tainted ? 'quarantine' : 'normal'
   };
@@ -736,8 +736,17 @@ function classifyRemoteHostSafety(rawHostname) {
     if (z5 && w[5] === 0 && w[6] === 0 && w[7] === 1) {
       return { blocked: false, isPrivateOrLocal: true };
     }
-    if ((z5 && w[5] === 0xffff) || (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0)) {
+    // Unwrap IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), IPv4-translated (::ffff:0:0:0/96), NAT64 (64:ff9b::/96), and 6to4 (2002::/16)
+    if (
+      (z5 && (w[5] === 0xffff || w[5] === 0)) ||
+      (w[0] === 0 && w[1] === 0 && w[2] === 0 && w[3] === 0 && w[4] === 0xffff && w[5] === 0) ||
+      (w[0] === 0x0064 && w[1] === 0xff9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0)
+    ) {
       const embeddedV4 = `${(w[6] >> 8) & 0xff}.${w[6] & 0xff}.${(w[7] >> 8) & 0xff}.${w[7] & 0xff}`;
+      return classifyRemoteHostSafety(embeddedV4);
+    }
+    if (w[0] === 0x2002) {
+      const embeddedV4 = `${(w[1] >> 8) & 0xff}.${w[1] & 0xff}.${(w[2] >> 8) & 0xff}.${w[2] & 0xff}`;
       return classifyRemoteHostSafety(embeddedV4);
     }
     if ((w[0] & 0xfe00) === 0xfc00) {
@@ -1099,6 +1108,7 @@ export function createHandoffMemoryStore(options = {}) {
       }
 
       const opened = withSqliteWarningSuppressed(() => new sqliteCap.DatabaseSync(dbPath));
+      db = opened;
       try { fs.chmodSync(dbPath, 0o600); } catch {}
 
       opened.exec('PRAGMA busy_timeout = 2500;');
@@ -1109,8 +1119,6 @@ export function createHandoffMemoryStore(options = {}) {
       }
       opened.exec('PRAGMA synchronous = NORMAL;');
       opened.exec('PRAGMA foreign_keys = ON;');
-
-      db = opened;
 
       withWriteTx((database) => {
         database.exec(`
@@ -1291,9 +1299,16 @@ export function createHandoffMemoryStore(options = {}) {
       .get(slotInput.project, slotInput.slot);
 
     const existing = existingRow ? rowToCatalogSlot(existingRow) : null;
-    const incomingTs = Number(slotInput.updatedAtMs) || Date.now();
+    const incomingTainted = Boolean(slotInput.tainted);
+    const rawTs = Number(slotInput.updatedAtMs);
+    const incomingTs = Number.isFinite(rawTs) && rawTs > 0 && rawTs <= 8640000000000000 ? rawTs : Date.now();
 
-    if (respectNewerExisting && existing && existing.updatedAtMs > incomingTs) {
+    // Never allow an untrusted/tainted update to overwrite a clean local catalog slot
+    if (incomingTainted && existing && !existing.tainted) {
+      return existing;
+    }
+
+    if (respectNewerExisting && existing && !existing.tainted && existing.updatedAtMs > incomingTs) {
       const mergedCwd = existing.cwd || slotInput.cwd || '';
       const mergedBranch = existing.gitBranch || slotInput.gitBranch || '';
       const mergedAccount = existing.activeAccount || slotInput.activeAccount || '';
@@ -1328,13 +1343,14 @@ export function createHandoffMemoryStore(options = {}) {
       : (existing?.activeAccount || '');
     const status = slotInput.status || existing?.status || 'active';
     const lastMemoryId = slotInput.lastMemoryId || existing?.lastMemoryId || '';
+    const taintedInt = incomingTainted ? 1 : 0;
 
     database
       .prepare(
         `INSERT INTO catalog_slots (
           project, slot, slot_tag, tags_json, cwd, summary, git_branch,
           active_account, status, updated_at_ms, updated_at, last_memory_id, tainted
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(project, slot) DO UPDATE SET
           slot_tag = excluded.slot_tag,
           tags_json = excluded.tags_json,
@@ -1346,7 +1362,7 @@ export function createHandoffMemoryStore(options = {}) {
           updated_at_ms = excluded.updated_at_ms,
           updated_at = excluded.updated_at,
           last_memory_id = excluded.last_memory_id,
-          tainted = 0`
+          tainted = excluded.tainted`
       )
       .run(
         slotInput.project,
@@ -1360,7 +1376,8 @@ export function createHandoffMemoryStore(options = {}) {
         status,
         updatedAtMs,
         updatedAt,
-        lastMemoryId
+        lastMemoryId,
+        taintedInt
       );
 
     return {
@@ -1377,7 +1394,7 @@ export function createHandoffMemoryStore(options = {}) {
       updatedAtMs,
       updatedAt,
       lastMemoryId,
-      tainted: false
+      tainted: incomingTainted
     };
   }
 
@@ -1557,9 +1574,15 @@ export function createHandoffMemoryStore(options = {}) {
     const slots = readCatalogSlotsJsonl();
     const idx = slots.findIndex((s) => s.project === slotInput.project && s.slot === slotInput.slot);
     const existing = idx >= 0 ? slots[idx] : null;
-    const incomingTs = Number(slotInput.updatedAtMs) || Date.now();
+    const incomingTainted = Boolean(slotInput.tainted);
+    const rawTs = Number(slotInput.updatedAtMs);
+    const incomingTs = Number.isFinite(rawTs) && rawTs > 0 && rawTs <= 8640000000000000 ? rawTs : Date.now();
 
-    if (respectNewerExisting && existing && Number(existing.updatedAtMs) > incomingTs) {
+    if (incomingTainted && existing && !existing.tainted) {
+      return existing;
+    }
+
+    if (respectNewerExisting && existing && !existing.tainted && Number(existing.updatedAtMs) > incomingTs) {
       existing.cwd = existing.cwd || slotInput.cwd || '';
       existing.gitBranch = existing.gitBranch || slotInput.gitBranch || '';
       existing.activeAccount = existing.activeAccount || slotInput.activeAccount || '';
@@ -1582,7 +1605,7 @@ export function createHandoffMemoryStore(options = {}) {
       updatedAtMs: incomingTs,
       updatedAt: new Date(incomingTs).toISOString(),
       lastMemoryId: slotInput.lastMemoryId || existing?.lastMemoryId || '',
-      tainted: false
+      tainted: incomingTainted
     };
     if (idx >= 0) {
       slots[idx] = record;
@@ -1684,16 +1707,16 @@ export function createHandoffMemoryStore(options = {}) {
       slot,
       slotTag,
       tags,
-      source: redactMemoryText(String(input.source || 'manual').slice(0, 32)),
-      summary: redactMemoryText(String(input.summary || '').trim().slice(0, 600)),
-      cwd: redactMemoryText(String(input.cwd || '').trim().slice(0, 300)),
-      gitBranch: redactMemoryText(String(input.gitBranch || '').trim().slice(0, 96)),
-      gitHead: redactMemoryText(String(input.gitHead || '').trim().slice(0, 24)),
+      source: redactMemoryText(String(input.source || 'manual')).slice(0, 32),
+      summary: redactMemoryText(String(input.summary || '').trim()).slice(0, 600),
+      cwd: redactMemoryText(String(input.cwd || '').trim()).slice(0, 300),
+      gitBranch: redactMemoryText(String(input.gitBranch || '').trim()).slice(0, 96),
+      gitHead: redactMemoryText(String(input.gitHead || '').trim()).slice(0, 24),
       gitDirtyCount: Math.max(0, Math.round(Number(input.gitDirtyCount) || 0)),
-      conversationPath: redactMemoryText(String(input.conversationPath || '').trim().slice(0, 240)),
-      verified: redactMemoryText(String(input.verified || '').trim().slice(0, 1200)),
-      nextAction: redactMemoryText(String(input.nextAction || '').trim().slice(0, 800)),
-      content: redactMemoryText(String(input.content || '').trim().slice(0, 2400)),
+      conversationPath: redactMemoryText(String(input.conversationPath || '').trim()).slice(0, 240),
+      verified: redactMemoryText(String(input.verified || '').trim()).slice(0, 1200),
+      nextAction: redactMemoryText(String(input.nextAction || '').trim()).slice(0, 800),
+      content: redactMemoryText(String(input.content || '').trim()).slice(0, 2400),
       tainted,
       visibility: tainted ? 'quarantine' : 'normal'
     };
@@ -2100,29 +2123,33 @@ export function createHandoffMemoryStore(options = {}) {
             'default',
             32
           );
-          const tsMs =
+          const rawTsMs =
             Number(item.updatedAtMs || item.createdAtMs || meta.createdAtMs) ||
             Date.parse(item.updatedAt || item.createdAt || meta.createdAt || '') ||
             Date.now();
+          const maxAllowedRemoteTs = Date.now() + 5 * 60 * 1000;
+          const tsMs = Number.isFinite(rawTsMs) && rawTsMs > 0
+            ? Math.min(rawTsMs, maxAllowedRemoteTs)
+            : Date.now();
           const summary = redactMemoryText(
-            String(item.summary || meta.summary || item.content || '').trim().slice(0, 600)
-          );
-          const cwd = redactMemoryText(String(item.cwd || meta.cwd || '').trim().slice(0, 300));
-          const gitBranch = redactMemoryText(String(item.gitBranch || meta.gitBranch || '').trim().slice(0, 96));
+            String(item.summary || meta.summary || item.content || '').trim()
+          ).slice(0, 600);
+          const cwd = redactMemoryText(String(item.cwd || meta.cwd || '').trim()).slice(0, 300);
+          const gitBranch = redactMemoryText(String(item.gitBranch || meta.gitBranch || '').trim()).slice(0, 96);
           const activeAccount = redactMemoryText(
-            String(item.activeAccount || meta.activeAccount || '').trim().slice(0, 120)
-          );
-          const status = redactMemoryText(String(item.status || meta.status || 'active').trim().toLowerCase().slice(0, 24)) || 'active';
+            String(item.activeAccount || meta.activeAccount || '').trim()
+          ).slice(0, 120);
+          const status = redactMemoryText(String(item.status || meta.status || 'active').trim().toLowerCase()).slice(0, 24) || 'active';
 
           if (txDb) {
             upsertCatalogSlotRowSqlite(
               txDb,
-              { project, slot, cwd, summary, gitBranch, activeAccount, status, updatedAtMs: tsMs },
+              { project, slot, cwd, summary, gitBranch, activeAccount, status, updatedAtMs: tsMs, tainted: true },
               { respectNewerExisting: true }
             );
           } else {
             upsertCatalogSlotJsonl(
-              { project, slot, cwd, summary, gitBranch, activeAccount, status, updatedAtMs: tsMs },
+              { project, slot, cwd, summary, gitBranch, activeAccount, status, updatedAtMs: tsMs, tainted: true },
               { respectNewerExisting: true }
             );
           }
@@ -2157,7 +2184,13 @@ export function createHandoffMemoryStore(options = {}) {
               } else {
                 const existing = readAllNewestFirstJsonl();
                 if (!existing.some((e) => e.id === candidate.id)) {
-                  writeJsonlAtomic0600(filePath, [candidate, ...existing].slice(0, maxEntries));
+                  const combined = [candidate, ...existing];
+                  const cleanBucket = combined.filter((e) => !e.tainted).slice(0, maxEntries);
+                  const taintedBucket = combined.filter((e) => Boolean(e.tainted)).slice(0, maxEntries);
+                  const merged = [...cleanBucket, ...taintedBucket].sort(
+                    (a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0)
+                  );
+                  writeJsonlAtomic0600(filePath, merged);
                   importedMemories += 1;
                 }
               }

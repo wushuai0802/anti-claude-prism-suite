@@ -119,6 +119,7 @@
     fastWindowRestore: boolValidator,
     telemetryCapsuleMode: enumValidator(['topbar', 'both', 'composer', 'off']),
     promptEnhancer: boolValidator,
+    turnFileCards: boolValidator,
     telCurrency: enumValidator(['USD', 'CNY']),
     telCapsuleSlots: enumValidator(['all', 'compact', 'minimal'])
   });
@@ -2010,6 +2011,36 @@
   const SPRITE_POOL = SPRITE_CATALOG.map((s) => s.svg);
   const MAX_DYNAMIC_ACTORS = 8;
   const actorSkinOverrides = new Map();
+  const agentRandomSkins = new Map();
+
+  function pickRandomAgentSpriteSpec(actorKey, usedIds, avoidId = '') {
+    const overrideId = actorSkinOverrides.get(actorKey);
+    if (overrideId && SPRITE_BY_ID[overrideId]) return SPRITE_BY_ID[overrideId];
+    const cachedId = agentRandomSkins.get(actorKey);
+    if (cachedId && SPRITE_BY_ID[cachedId] && !usedIds.has(cachedId)) {
+      return SPRITE_BY_ID[cachedId];
+    }
+    let pool = SPRITE_CATALOG.filter((s) => !usedIds.has(s.id) && (!avoidId || s.id !== avoidId));
+    if (!pool.length) pool = SPRITE_CATALOG.filter((s) => !usedIds.has(s.id));
+    if (!pool.length) pool = SPRITE_CATALOG;
+    const picked = pool[Math.floor(Math.random() * pool.length)] || SPRITE_CATALOG[0];
+    if (!agentRandomSkins.has(actorKey) && agentRandomSkins.size >= 48) {
+      const oldestKey = agentRandomSkins.keys().next().value;
+      if (oldestKey !== undefined) agentRandomSkins.delete(oldestKey);
+    }
+    agentRandomSkins.set(actorKey, picked.id);
+    return picked;
+  }
+
+  function rerollAgentMascotSkins() {
+    const prevCoordId = agentRandomSkins.get('coordinator') || actorSkinOverrides.get('coordinator') || '';
+    agentRandomSkins.clear();
+    for (const k of Array.from(actorSkinOverrides.keys())) {
+      if (!k.startsWith('fixed:')) actorSkinOverrides.delete(k);
+    }
+    // Pre-roll coordinator avoiding immediate repeat so clicking "换一批" always shows a fresh face
+    pickRandomAgentSpriteSpec('coordinator', new Set(), prevCoordId);
+  }
 
   function hashString(str) {
     let h = 2166136261;
@@ -2064,17 +2095,7 @@
   }
 
   function pickSubagentSpriteSpec(sub, idx, actorKey, usedIds) {
-    const overrideId = actorSkinOverrides.get(actorKey);
-    if (overrideId && SPRITE_BY_ID[overrideId]) return SPRITE_BY_ID[overrideId];
-    const hint = `${sub.agentName || ''} ${sub.title || ''} ${sub.role || ''}`;
-    let preferred = [];
-    for (let r = 0; r < ROLE_THEME_RULES.length; r++) {
-      if (ROLE_THEME_RULES[r].re.test(hint)) {
-        preferred = ROLE_THEME_RULES[r].ids;
-        break;
-      }
-    }
-    return pickDistinctSpriteSpec(preferred, String(sub.id || hint || idx), usedIds);
+    return pickRandomAgentSpriteSpec(actorKey, usedIds);
   }
 
   function makeFixedMascotEntry(key, defaultSpriteId, defaultLabel, busy) {
@@ -2107,13 +2128,13 @@
           : subs;
       const visibleSubs = selectedSubs;
       const overflow = Math.max(0, subs.length - visibleSubs.length);
-      const coordOverride = actorSkinOverrides.get('coordinator');
-      const coordSpec = (coordOverride && SPRITE_BY_ID[coordOverride]) || SPRITE_BY_ID.crab;
-      const usedIds = new Set([coordSpec.id]);
+      const usedIds = new Set();
+      const coordSpec = pickRandomAgentSpriteSpec('coordinator', usedIds);
+      usedIds.add(coordSpec.id);
       const roster = [
         {
           key: 'coordinator',
-          label: '主控 Agent',
+          label: `主控 Agent · ${coordSpec.name}`,
           spriteId: coordSpec.id,
           svg: coordSpec.svg,
           busy: Boolean(busy)
@@ -2133,21 +2154,17 @@
           busy: Boolean(sub.running)
         });
       }
-      // Guarantee user-selected floor count (1..3) so composer is never empty when no subagents are active
+      // Guarantee user-selected floor count (1..3) with distinct random sprites from the full 15-sprite catalog
       const floorCount = clampMascotMinCount(prefs.mascotMinCount);
-      const fillerDefs = [
-        { key: 'floor:cat', defaultId: 'cat', label: '紫猫' },
-        { key: 'floor:slime', defaultId: 'slime', label: '蓝萌' }
-      ];
+      const fillerKeys = ['floor:cat', 'floor:slime'];
       let fi = 0;
-      while (roster.length < floorCount && fi < fillerDefs.length) {
-        const f = fillerDefs[fi++];
-        const ovId = actorSkinOverrides.get(f.key);
-        const fSpec = (ovId && SPRITE_BY_ID[ovId]) || pickDistinctSpriteSpec([f.defaultId], f.key, usedIds);
+      while (roster.length < floorCount && fi < fillerKeys.length) {
+        const fKey = fillerKeys[fi++];
+        const fSpec = pickRandomAgentSpriteSpec(fKey, usedIds);
         usedIds.add(fSpec.id);
         roster.push({
-          key: f.key,
-          label: ovId ? fSpec.name : f.label,
+          key: fKey,
+          label: fSpec.name,
           spriteId: fSpec.id,
           svg: fSpec.svg,
           busy: Boolean(busy)
@@ -2494,6 +2511,7 @@
     clearActorTimers(actor);
     if (actor.key && actor.key.startsWith('sub:')) {
       actorSkinOverrides.delete(actor.key);
+      agentRandomSkins.delete(actor.key);
     }
     actor.roaming = false;
     const el = actor.el;
@@ -4753,7 +4771,7 @@
     clearAutoSwitchExecTimers();
     const now = Date.now();
     const nonce = `asw-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-    const liveQ = sanitizeQuotaPayload(getQuotaState()) || cachedLiveQuota;
+    const liveQ = stripQuotaEmailForBridge(sanitizeQuotaPayload(getQuotaState()) || cachedLiveQuota);
     const convPath = String(rawPayload.convPath || window.location.pathname || '').trim();
     const req = {
       type: 'auto-switch-execute',
@@ -4780,8 +4798,9 @@
       const wins = collectCandidateFrameWindows();
       for (let i = 0; i < wins.length; i++) {
         const w = wins[i];
-        const orig = bridgeFrameTargets.get(w) || (w === bridgeTargetWin ? bridgeTargetOrigin : '*');
-        postBridgeMessage(w, req, orig || '*');
+        const verifiedOrig = bridgeFrameTargets.get(w) || (w === bridgeTargetWin ? bridgeTargetOrigin : '');
+        if (!verifiedOrig || verifiedOrig === '*') continue;
+        postBridgeMessage(w, req, verifiedOrig);
       }
     };
     const delays = [120, 450, 1000, 1800, 3000, 5000, 8000, 12000, 17000, 23000, 29000];
@@ -5985,6 +6004,10 @@
                             <button type="button" class="ag-ps-seg-btn" data-mascot-min-count="2" data-selected="${clampMascotMinCount(prefs.mascotMinCount) === 2 ? '1' : '0'}">2只</button>
                             <button type="button" class="ag-ps-seg-btn" data-mascot-min-count="3" data-selected="${clampMascotMinCount(prefs.mascotMinCount) === 3 ? '1' : '0'}">3只</button>
                           </div>
+                        </div>
+                        <div class="ag-ps-toggle-row">
+                          <div class="ag-ps-toggle-label"><span class="ag-ps-toggle-sub">全池随机形象（Shift+点可单独换装）</span></div>
+                          <button type="button" class="ag-ps-mini-reset" data-mascot-reroll="1" title="从全部 15 只精灵中重新随机抽签">🎲 换一批</button>
                         </div>`
                   }
                   <div class="ag-ps-toggle-row">
@@ -6220,10 +6243,24 @@
       }
       const mcm = e.target.closest('[data-mascot-count-mode]');
       if (mcm) {
-        prefs.mascotCountMode = mcm.getAttribute('data-mascot-count-mode') === 'agents' ? 'agents' : 'fixed';
+        const nextMode = mcm.getAttribute('data-mascot-count-mode') === 'agents' ? 'agents' : 'fixed';
+        if (nextMode === 'agents' && prefs.mascotCountMode !== 'agents') {
+          rerollAgentMascotSkins();
+        }
+        prefs.mascotCountMode = nextMode;
         savePrefs();
         emitBus('prefs');
         syncMascotDock(isAgentGenerating());
+        renderPopoverContent(pop);
+        return;
+      }
+      const mReroll = e.target.closest('[data-mascot-reroll]');
+      if (mReroll) {
+        rerollAgentMascotSkins();
+        syncMascotDock(isAgentGenerating());
+        if (mascotActors[0]) {
+          showMascotBubble('🎲 已随机换装全新精灵阵容！', 2600, mascotActors[0]);
+        }
         renderPopoverContent(pop);
         return;
       }
@@ -7747,7 +7784,11 @@
       try { fns[i](); } catch {}
     }
   };
-  if (typeof window.ctx?.onCleanup === 'function') {
-    window.ctx.onCleanup(window.__agPrismSuiteDispose);
+  const patchCtx =
+    window.__AG_PATCH_CTX__ ||
+    (typeof ctx !== 'undefined' && ctx ? ctx : null) ||
+    window.ctx;
+  if (typeof patchCtx?.onCleanup === 'function') {
+    patchCtx.onCleanup(window.__agPrismSuiteDispose);
   }
 })();

@@ -2926,9 +2926,40 @@
     }, Math.max(60, waitMs));
   }
 
+  function readStoreModelQuotaGroupsFallback() {
+    try {
+      const store = sidebarStoreRef || (typeof findSidebarBindings === 'function' && (findSidebarBindings() || {}).store);
+      const st = store && typeof store.getState === 'function' ? store.getState() : null;
+      const mqData =
+        st &&
+        st.modelQuotaApi &&
+        st.modelQuotaApi.queries &&
+        st.modelQuotaApi.queries.all &&
+        st.modelQuotaApi.queries.all.data;
+      const rawGroups = (mqData && mqData.groups) || [];
+      return Array.isArray(rawGroups)
+        ? rawGroups.filter((g) => g && Array.isArray(g.buckets) && g.buckets.length > 0)
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
   function fetchQuotaSummary(forceRefresh = false) {
     const svc = discoverQuotaService();
-    if (!svc) return Promise.resolve(cachedQuotaGroups || []);
+    if (!svc) {
+      const fallbackGroups = readStoreModelQuotaGroupsFallback();
+      if (fallbackGroups.length > 0) {
+        cachedQuotaGroups = fallbackGroups;
+        lastQuotaFetchTs = Date.now();
+        persistQuotaSnapshot();
+        try { window.dispatchEvent(new CustomEvent('ag-claude-quota-updated')); } catch {}
+        if (quotaPopoverOpen) renderQuotaPopoverBody();
+        if (FEAT.overviewPanel) renderOverviewPanel(false);
+        return Promise.resolve(cachedQuotaGroups);
+      }
+      return Promise.resolve(cachedQuotaGroups || []);
+    }
     const now = Date.now();
     if (!forceRefresh && cachedQuotaGroups && now - lastQuotaFetchTs < 5000) {
       return Promise.resolve(cachedQuotaGroups);
@@ -2964,6 +2995,13 @@
       })
       .catch(() => {
         cachedQuotaSvc = null; /* service object may belong to an unmounted tree: rediscover next time */
+        const fallbackGroups = readStoreModelQuotaGroupsFallback();
+        if (fallbackGroups.length > 0) {
+          cachedQuotaGroups = fallbackGroups;
+          lastQuotaFetchTs = Date.now();
+          persistQuotaSnapshot();
+          try { window.dispatchEvent(new CustomEvent('ag-claude-quota-updated')); } catch {}
+        }
         if (quotaHoldTimer) {
           cancelLater(quotaHoldTimer);
           quotaHoldTimer = 0;
@@ -3227,6 +3265,31 @@
     return clamped.toFixed(1).replace(/\.0$/, '');
   }
 
+  function isPersonalGeminiApiKeyActive() {
+    try {
+      const store = sidebarStoreRef || (typeof findSidebarBindings === 'function' && (findSidebarBindings() || {}).store);
+      const st = store && typeof store.getState === 'function' ? store.getState() : null;
+      const queries = st && st.geminiApiKeyApi && st.geminiApiKeyApi.queries;
+      if (!queries || typeof queries !== 'object') return false;
+      for (const entry of Object.values(queries)) {
+        const d = entry && entry.data;
+        if (!d || typeof d !== 'object') continue;
+        if (
+          d.isActive === true ||
+          d.active === true ||
+          d.enabled === true ||
+          d.hasKey === true ||
+          d.hasApiKey === true ||
+          d.configured === true ||
+          Boolean(d.keySuffix || d.maskedKey || d.lastFour)
+        ) {
+          return true;
+        }
+      }
+    } catch {}
+    return false;
+  }
+
   function renderQuotaPopoverBody() {
     const pop = ensureQuotaPopover();
     const curCid = getActiveCascadeId();
@@ -3303,11 +3366,18 @@
         .join('')}</div>`;
     }
 
+    const byokActive = isPersonalGeminiApiKeyActive();
+    const byokNoteHtml = byokActive
+      ? `<div class="ag-qp-byok-note">${escapeHtml(L('当前使用个人 Gemini API Key · 按 API 计费', 'Personal Gemini API Key active · API billing'))}</div>`
+      : '';
+
     let quotaRowsHtml = '';
     if (!cachedQuotaGroups && quotaFetchInFlight) {
       quotaRowsHtml = `<div class="ag-qp-empty">${L('正在读取实时套餐限额…', 'Loading plan usage…')}</div>`;
     } else if (groups.length === 0) {
-      quotaRowsHtml = `<div class="ag-qp-empty">${L('暂无可用套餐限额数据', 'No plan usage data available')}</div>`;
+      quotaRowsHtml = byokActive
+        ? ''
+        : `<div class="ag-qp-empty">${L('暂无可用套餐限额数据', 'No plan usage data available')}</div>`;
     } else {
       const grp = groups[selectedQuotaGroupIdx] || groups[0];
       const grpShort = localizeGroupShortName(grp.displayName);
@@ -3371,6 +3441,7 @@
         <div class="ag-qp-track"><div class="ag-qp-fill"${fillCompactingAttr} style="width:${ctxPct}%;background:${ctxColor}"></div></div>
       </div>
       <div class="ag-qp-divider"></div>
+      ${byokNoteHtml}
       ${tabsHtml}
       <div class="ag-qp-group-list">${quotaRowsHtml}</div>
     `;
@@ -6334,6 +6405,8 @@
     '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.3 2.7l2 2-7.8 7.8-2.6.6.6-2.6 7.8-7.8z"/></svg>';
   const RECENT_COPY_SVG =
     '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.3"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7"/></svg>';
+  const RECENT_FORK_SVG =
+    '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="4.5" cy="3.6" r="1.4"/><circle cx="11.5" cy="3.6" r="1.4"/><circle cx="8" cy="12.4" r="1.4"/><path d="M4.5 5v1.5A2.5 2.5 0 0 0 7 9h2a2.5 2.5 0 0 0 2.5-2.5V5M8 9v2"/></svg>';
   const RECENT_ARCHIVE_SVG =
     '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="2.8" rx="0.8"/><path d="M3.2 5.8v6.4a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V5.8"/><path d="M6.4 8.8h3.2"/></svg>';
   const RECENT_UNARCHIVE_SVG =
@@ -7478,6 +7551,84 @@
     }
   }
 
+  async function forkRecentConversation(id, bindings) {
+    const act = getSidebarActionsCtx(bindings);
+    if (!id || !act || typeof act.forkConversation !== 'function') return false;
+    try {
+      const res = await act.forkConversation({ sourceCascadeId: id, targetForkWorkspace: 1 });
+      const nextId = res && (res.newCascadeId || res.cascadeId);
+      if (nextId) {
+        navigateSidebarConversation(nextId, bindings);
+        recentLastSig = '';
+        scheduleSidebarSync();
+        showProjectsFloatingNotice(L('已在当前目录创建分叉对话', 'Forked conversation in current folder'), 2000);
+        return true;
+      }
+      return false;
+    } catch {
+      showProjectsFloatingNotice(L('分叉对话失败', 'Failed to fork conversation'), 2200);
+      return false;
+    }
+  }
+
+  function readNativeSidebarCustomizeState(scrollBox) {
+    if (!scrollBox) return null;
+    try {
+      let cur = activeReactFiber(scrollBox);
+      let found = null;
+      const scanNode = (node, depth) => {
+        if (!node || found || depth > 4) return;
+        const p = node.memoizedProps;
+        if (p && 'groupBy' in p && 'filterBy' in p && 'archivedOnly' in p) {
+          found = {
+            groupBy: p.groupBy,
+            filterBy: Array.isArray(p.filterBy) ? p.filterBy : [],
+            lastActivity: p.lastActivity,
+            archivedOnly: Boolean(p.archivedOnly),
+            inboxEnabled: Boolean(p.inboxMode && p.inboxMode.enabled)
+          };
+          return;
+        }
+        let ch = node.child;
+        let count = 0;
+        while (ch && count < 24 && !found) {
+          scanNode(ch, depth + 1);
+          ch = ch.sibling;
+          count++;
+        }
+      };
+      for (let i = 0; cur && i < 36 && !found; i++, cur = cur.return) {
+        scanNode(cur, 0);
+      }
+      return found;
+    } catch {
+      return null;
+    }
+  }
+
+  const NATIVE_ARCHIVED_HDR_RE = /\(archived\)|（已归档）|\(已归档\)/i;
+  const PASSIVE_SIDEBAR_FILTER_KEYS = new Set(['scheduled', 'plugins']);
+
+  function isNativeSidebarCustomViewActive(scrollBox) {
+    if (!scrollBox) return false;
+    const list = scrollBox.firstElementChild;
+    if (list && typeof list.querySelectorAll === 'function') {
+      for (const sh of list.querySelectorAll('[data-testid="section-header"]')) {
+        const dt = String(sh.getAttribute('data-title') || '').trim();
+        const tx = String(sh.textContent || '').trim();
+        if (NATIVE_ARCHIVED_HDR_RE.test(dt) || NATIVE_ARCHIVED_HDR_RE.test(tx)) {
+          return true;
+        }
+      }
+    }
+    const cust = readNativeSidebarCustomizeState(scrollBox);
+    if (!cust) return false;
+    if (cust.archivedOnly || cust.inboxEnabled || cust.groupBy === 'status') return true;
+    if (cust.lastActivity && cust.lastActivity !== 'any') return true;
+    if (cust.filterBy.some((f) => f && !PASSIVE_SIDEBAR_FILTER_KEYS.has(String(f)))) return true;
+    return false;
+  }
+
   async function copyConversationTextToClipboard(text) {
     const value = String(text || '');
     if (!value) return false;
@@ -7609,6 +7760,15 @@
           });
           return;
         }
+        if (act === 'fork') {
+          const idToFork = cur.id;
+          const after = cur.onAfterMutate;
+          closeRecentRowMenu();
+          forkRecentConversation(idToFork, bindings).then((ok) => {
+            if (ok && after) after();
+          });
+          return;
+        }
         if (act === 'archive') {
           const nextArchived = !cur.archived;
           const after = cur.onAfterMutate;
@@ -7642,7 +7802,9 @@
       document.body.appendChild(menu);
     }
 
-    const canMutate = Boolean(getSidebarActionsCtx(findSidebarBindings()));
+    const actCtx = getSidebarActionsCtx(findSidebarBindings());
+    const canMutate = Boolean(actCtx);
+    const canFork = Boolean(!st.archived && st.id && actCtx && typeof actCtx.forkConversation === 'function');
     const projPart =
       st.projectName && st.projectId && FEAT.projects
         ? `<button type="button" class="ag-rm-item ag-rm-project" data-ag-rm-act="open-project" title="${escapeHtml(L('打开所属项目', 'Open project'))}">${RECENT_FOLDER_SVG}<span class="ag-rm-label">${escapeHtml(st.projectName)}</span></button><div class="ag-rm-sep"></div>`
@@ -7654,6 +7816,9 @@
       st.allowRename !== false
         ? `<button type="button" class="ag-rm-item" data-ag-rm-act="rename"${canMutate ? '' : ' disabled'}>${RECENT_RENAME_SVG}<span class="ag-rm-label">${escapeHtml(L('重命名', 'Rename'))}</span></button>`
         : '';
+    const forkPart = canFork
+      ? `<button type="button" class="ag-rm-item" data-ag-rm-act="fork">${RECENT_FORK_SVG}<span class="ag-rm-label">${escapeHtml(L('分叉对话', 'Fork conversation'))}</span></button>`
+      : '';
     const copyPart = `<button type="button" class="ag-rm-item" data-ag-rm-act="copy-id"${st.id ? '' : ' disabled'}>${RECENT_COPY_SVG}<span class="ag-rm-label">${escapeHtml(L('复制会话 ID', 'Copy Conversation ID'))}</span></button>`;
     const archiveIcon = st.archived ? RECENT_UNARCHIVE_SVG : RECENT_ARCHIVE_SVG;
     const archiveLabel = st.archived ? L('取消归档', 'Unarchive') : L('归档', 'Archive');
@@ -7662,6 +7827,7 @@
       projPart +
       `<button type="button" class="ag-rm-item" data-ag-rm-act="pin"${canMutate ? '' : ' disabled'}>${RECENT_PIN_SVG}<span class="ag-rm-label">${escapeHtml(pinLabel)}</span></button>` +
       renamePart +
+      forkPart +
       copyPart +
       `<button type="button" class="ag-rm-item" data-ag-rm-act="archive"${canMutate ? '' : ' disabled'}>${archiveIcon}<span class="ag-rm-label">${escapeHtml(archiveLabel)}</span></button>` +
       `<div class="ag-rm-sep"></div>` +
@@ -7718,6 +7884,10 @@
   function syncRecentSection(bindings, state, activeId, hasFocus) {
     const isUnified = Boolean(FEAT.hideSidebarProjects);
     if ((!isUnified && !FEAT.recentSection) || !bindings) {
+      removeRecentSection();
+      return;
+    }
+    if (isUnified && isNativeSidebarCustomViewActive(bindings.sidebar)) {
       removeRecentSection();
       return;
     }
@@ -9106,6 +9276,7 @@
   let settingsNavWrap = null;
   let settingsNavBtn = null;
   let settingsPanelEl = null;
+  let settingsOpenedNativeNavTestId = '';
   let settingsToastTimer = 0;
   let settingsStatsOpen = false;
   let settingsStatsProjOpen = false;
@@ -9588,7 +9759,25 @@
     });
   }
 
+  function getActiveNativeSettingsNavTestId(sb) {
+    if (!sb) return '';
+    const active = sb.querySelector(
+      'button[data-testid^="settings-nav-item-"]:not([data-testid="settings-nav-item-ClaudeUX"]):not([data-testid="settings-nav-item-Stats"]).bg-sidebar-secondary'
+    );
+    return (active && active.getAttribute('data-testid')) || '';
+  }
+
+  function isSettingsSearchActive(sb) {
+    if (!sb) return false;
+    const inp = sb.querySelector('input[data-settings-search="true"], [data-testid="settings-search-input"]');
+    if (inp && typeof inp.value === 'string' && inp.value.trim().length > 0) return true;
+    return Boolean(
+      sb.querySelector('[data-testid="settings-search-results"]:not([hidden]), [data-testid="settings-search-empty"]')
+    );
+  }
+
   function closeClaudeUxSettingsPane() {
+    settingsOpenedNativeNavTestId = '';
     if (settingsRightRef) settingsRightRef.removeAttribute('data-ag-claude-settings-open');
     if (settingsSidebarRef) settingsSidebarRef.removeAttribute('data-ag-claude-nav-open');
     if (settingsNavBtn) {
@@ -9599,19 +9788,36 @@
   }
 
   function onNativeSettingsNavClick(e) {
+    if (!e || !e.target || !e.target.closest) return;
+    if (e.target.closest('#ag-claude-ux-settings-nav, #ag-settings-stats-wrap, [data-ag-stats-subhdr="1"]')) return;
     if (
-      e.target &&
-      e.target.closest &&
-      !e.target.closest('#ag-claude-ux-settings-nav, #ag-settings-stats-wrap, [data-ag-stats-subhdr="1"]') &&
-      e.target.closest('button')
+      e.target.closest('button') ||
+      e.target.closest('[data-testid="settings-search-results"] [role="option"], li[role="option"]')
     ) {
       closeClaudeUxSettingsPane();
       requestAnimationFrame(() => syncSettingsStatsGroup());
     }
   }
 
+  function onSettingsSidebarKeyDown(e) {
+    if (!e || e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    if (!settingsPanelEl || settingsPanelEl.hidden) return;
+    const t = e.target;
+    if (t && t.closest && t.closest('input[data-settings-search="true"], [data-testid="settings-search-input"]')) {
+      closeClaudeUxSettingsPane();
+    }
+  }
+
+  function onSettingsSidebarInput(e) {
+    const t = e && e.target;
+    if (t && t.closest && t.closest('input[data-settings-search="true"], [data-testid="settings-search-input"]')) {
+      reconcileSettingsPanel();
+    }
+  }
+
   function openClaudeUxSettingsPane() {
     if (!settingsSidebarRef || !settingsRightRef || !settingsNavBtn) return;
+    settingsOpenedNativeNavTestId = getActiveNativeSettingsNavTestId(settingsSidebarRef);
     settingsSidebarRef.setAttribute('data-ag-claude-nav-open', 'true');
     settingsRightRef.setAttribute('data-ag-claude-settings-open', 'true');
     settingsNavBtn.classList.add('bg-sidebar-secondary');
@@ -9843,6 +10049,9 @@
     }
     if (settingsSidebarRef) {
       settingsSidebarRef.removeEventListener('click', onNativeSettingsNavClick, true);
+      settingsSidebarRef.removeEventListener('keydown', onSettingsSidebarKeyDown, true);
+      settingsSidebarRef.removeEventListener('input', onSettingsSidebarInput, true);
+      settingsSidebarRef.removeAttribute('data-ag-settings-searching');
     }
     if (settingsNavWrap && settingsNavWrap.parentNode) settingsNavWrap.remove();
     if (settingsPanelEl && settingsPanelEl.parentNode) settingsPanelEl.remove();
@@ -9866,6 +10075,36 @@
       return;
     }
     tagSettingsHostRoot(sb);
+    const searching = isSettingsSearchActive(sb);
+    if (searching) {
+      if (sb.getAttribute('data-ag-settings-searching') !== '1') sb.setAttribute('data-ag-settings-searching', '1');
+      if (settingsNavWrap && settingsNavWrap.isConnected) settingsNavWrap.hidden = true;
+      if (settingsStatsBtnWrap || sb.hasAttribute('data-ag-stats-ready')) cleanupSettingsStatsGroup(sb);
+      if (settingsSidebarRef !== sb) {
+        if (settingsSidebarRef) {
+          settingsSidebarRef.removeEventListener('click', onNativeSettingsNavClick, true);
+          settingsSidebarRef.removeEventListener('keydown', onSettingsSidebarKeyDown, true);
+          settingsSidebarRef.removeEventListener('input', onSettingsSidebarInput, true);
+        }
+        settingsSidebarRef = sb;
+        sb.addEventListener('click', onNativeSettingsNavClick, true);
+        sb.addEventListener('keydown', onSettingsSidebarKeyDown, true);
+        sb.addEventListener('input', onSettingsSidebarInput, true);
+      }
+      return;
+    }
+    if (sb.hasAttribute('data-ag-settings-searching')) sb.removeAttribute('data-ag-settings-searching');
+    if (settingsNavWrap && settingsNavWrap.hidden) settingsNavWrap.hidden = false;
+
+    if (settingsPanelEl && !settingsPanelEl.hidden) {
+      const curActiveTid = getActiveNativeSettingsNavTestId(sb);
+      const nativeNavChanged =
+        Boolean(curActiveTid && settingsOpenedNativeNavTestId && curActiveTid !== settingsOpenedNativeNavTestId);
+      if (nativeNavChanged) {
+        closeClaudeUxSettingsPane();
+      }
+    }
+
     if (settingsNavWrap && settingsNavWrap.isConnected && settingsSidebarRef === sb) {
       if (!settingsRightRef || !settingsRightRef.isConnected) {
         const splitRootLive =
@@ -9914,6 +10153,8 @@
 
     anchorBtn.parentElement.insertAdjacentElement('afterend', navWrap);
     sb.addEventListener('click', onNativeSettingsNavClick, true);
+    sb.addEventListener('keydown', onSettingsSidebarKeyDown, true);
+    sb.addEventListener('input', onSettingsSidebarInput, true);
     settingsNavWrap = navWrap;
     settingsNavBtn = btn;
     syncSettingsStatsGroup(sb);
@@ -12028,7 +12269,7 @@
     }
     if (
       t.closest(
-        'a[href="/"], [data-testid="new-conversation-button"], [data-testid="automations-button"], a[href="/customizations"], [data-testid="plugins-button"], [data-testid="plugin-sidebar-mcp-app-item"], [data-testid="settings-button"], [data-testid="conversation-row-sidebar"], #ag-claude-recent-section [data-ag-recent-new]'
+        'a[href="/"], [data-testid="new-conversation-button"], [data-testid="automations-button"], a[href="/customizations"], [data-testid="plugins-button"], [data-testid="plugin-sidebar-mcp-app-item"], [data-testid="plugins-section"] a, [data-testid="settings-button"], [data-testid="conversation-row-sidebar"], #ag-claude-recent-section [data-ag-recent-new]'
       ) ||
       (t.closest('#ag-claude-recent-section .ag-recent-row') &&
         !t.closest('[data-ag-recent-pin], [data-ag-recent-menu], [data-ag-recent-rename-input]'))
@@ -14591,16 +14832,12 @@
     const list = scrollBox && scrollBox.firstElementChild;
     if (!scrollBox || !sbParent || !list) return;
 
-    /* If native Antigravity is explicitly in `Only Archived` mode (`Projects (Archived)` / `Conversations (Archived)`),
-       do not clip or hide the native list so its archived entries and `Display Options` toggle remain accessible. */
-    const NATIVE_ARCHIVED_HDR_RE = /\(archived\)|（已归档）|\(已归档\)/i;
-    for (const sh of list.querySelectorAll("[data-testid=\"section-header\"]")) {
-      const dt = String(sh.getAttribute("data-title") || "").trim();
-      const tx = String(sh.textContent || "").trim();
-      if (NATIVE_ARCHIVED_HDR_RE.test(dt) || NATIVE_ARCHIVED_HDR_RE.test(tx)) {
-        clearSidebarHideNativeProjects();
-        return;
-      }
+    /* If native Antigravity is explicitly in `Only Archived`, status-grouped (`inboxMode`/`groupBy: status`),
+       or active custom filter mode via v2.39+ `Customize Sidebar`, yield the full native list so filters and
+       custom grouping remain immediately usable. */
+    if (isNativeSidebarCustomViewActive(scrollBox)) {
+      clearSidebarHideNativeProjects();
+      return;
     }
 
     /* Guard against hiding native sidebar lists when Unified Recents failed to mount on a live React host */
@@ -14653,13 +14890,21 @@
       });
     }
 
+    /* v2.39+ Pinned section holds both pinned conversations AND pinned workspaces/folders (`data-sidebar-section-id="pinned"` / `data-sidebar-row-folder-id`). */
+    const isPinnedSectionElement = (el) =>
+      Boolean(
+        el &&
+          (el.getAttribute('data-sidebar-section-id') === 'pinned' ||
+            el.getAttribute('data-sidebar-section-drop-id') === 'pinned' ||
+            el.hasAttribute('data-sidebar-row-folder-id') ||
+            el.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"]'))
+      );
+
     const hasPinnedHdr = indexed.some((x) => {
       const sh = x.el.querySelector('[data-testid="section-header"]');
       return isKeptSectionHeader(sh);
     });
-    const hasPinnedRowInDom = indexed.some((x) =>
-      Boolean(x.el.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"]'))
-    );
+    const hasPinnedRowInDom = indexed.some((x) => isPinnedSectionElement(x.el));
     const storeHasPinned = hasAnyVisiblePinnedInStore();
     const hasAnyKeptEvidence = hasPinnedHdr || hasPinnedRowInDom || storeHasPinned;
     const isAtVirtualTop = indexed[0].idx === 0;
@@ -14798,8 +15043,7 @@
       let maxPinnedIdx = -1;
       let maxPinnedBottom = pinnedH;
       for (const { idx, el } of indexed) {
-        const rowEl = el.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"]');
-        if (rowEl) {
+        if (isPinnedSectionElement(el)) {
           if (idx > maxPinnedIdx) maxPinnedIdx = idx;
           const b = Math.ceil(parseVirtualTranslateY(el) + ((el.getBoundingClientRect && el.getBoundingClientRect().height) || 33));
           if (b > maxPinnedBottom) maxPinnedBottom = b;
@@ -14821,7 +15065,7 @@
 
     for (const { idx, el } of indexed) {
       if (el.hasAttribute('data-ag-sb-shift-up')) el.removeAttribute('data-ag-sb-shift-up');
-      const isPinnedRow = Boolean(el.querySelector('[data-testid="conversation-row-sidebar"][data-pinned="true"]'));
+      const isPinnedRow = isPinnedSectionElement(el);
       if (idx >= cutIdx && !isPinnedRow) {
         if (el.getAttribute('data-ag-sb-hide-proj') !== '1') el.setAttribute('data-ag-sb-hide-proj', '1');
       } else {
@@ -16698,11 +16942,17 @@
     /* ---- 3. Quota Card (Google Blue + Used % aligned with elapsed time cursor) ---- */
     const tierDisplay = cachedUserTierName ? cachedUserTierName.trim() : '';
     const isQuotaSpinning = Date.now() < ovRefreshSpinUntil;
+    const ovByokActive = isPersonalGeminiApiKeyActive();
+    const ovByokHtml = ovByokActive
+      ? `<div class="ag-ov-byok-note">${escapeHtml(L('当前使用个人 Gemini API Key · 按 API 计费', 'Personal Gemini API Key · API billing'))}</div>`
+      : '';
     let quotaInnerHtml = '';
     if (groups.length === 0) {
-      quotaInnerHtml = `<div class="ag-ov-empty-inline">${
-        quotaFetchInFlight ? L('正在读取实时套餐限额…', 'Loading plan quotas…') : L('点击右上角刷新读取实时配额', 'Click refresh to load plan quotas')
-      }</div>`;
+      quotaInnerHtml = ovByokActive
+        ? ovByokHtml
+        : `<div class="ag-ov-empty-inline">${
+            quotaFetchInFlight ? L('正在读取实时套餐限额…', 'Loading plan quotas…') : L('点击右上角刷新读取实时配额', 'Click refresh to load plan quotas')
+          }</div>`;
     } else {
       const pIdx = ovPrimaryIdx >= 0 && ovPrimaryIdx < groups.length ? ovPrimaryIdx : 0;
       const primaryGrp = groups[pIdx];
@@ -16798,7 +17048,7 @@
             </div>`
           : '';
 
-      quotaInnerHtml = `${primaryHtml}${otherHtml}`;
+      quotaInnerHtml = `${ovByokHtml}${primaryHtml}${otherHtml}`;
     }
 
     const quotaCardHtml = `
@@ -17258,7 +17508,7 @@
   const OWN_SEL =
     '.ag-collapse-ghost, .ag-orbit-dots, .ag-elapsed-timer, .ag-turn-proc-bar, #ag-claude-ctx-ring, #ag-claude-quota-popover, #ag-claude-model-popover, #ag-claude-model-subpop, #ag-claude-model-tripop, .ag-claude-inline-editor, .ag-claude-folder-badges, .ag-claude-row-pending-pill, #ag-claude-recent-section, #ag-recent-row-menu, #ag-project-action-menu, #ag-claude-ux-settings-nav, #ag-claude-ux-settings-panel, #ag-settings-stats-wrap, .ag-settings-subhdr-chev, #ag-claude-projects-nav-btn, #ag-claude-projects-drawer, #ag-claude-projects-view, #ag-claude-project-modal, .ag-code-fold-toggle, .ag-code-fold-bar, #ag-claude-ov-sections, #ag-paste-attach-pill, #ag-ps-popover, #ag-ps-tooltip, #ag-ps-outline, #ag-ps-outline-rail, #ag-ps-mascot-dock, #ag-ps-orb-dock, #ag-ps-tel-capsule, #ag-ps-tel-bento, #ag-ps-tel-popover, #ag-ps-return-bar, #ag-ps-quota-nudge, #ag-ps-img-menu, .ag-ps-inline-editor, .ag-ps-thought-zh, .ag-ps-ssh-status, #ag-ps-file-card-menu, .ag-ps-turn-files, .ag-ps-beam-ring, .ag-ps-quota-ring, .ag-ps-turn-actions, .ag-ps-actor, #ag-cust-skill-actions, #ag-cust-agent-actions, #ag-master-toggle-toast';
   const CLASS_WATCH_SEL =
-    '[id="antigravity.agentSidePanelInputBox"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"], [data-testid="progress-updates-collapsible"], [data-testid="ephemeral-tool-status"]';
+    '[id="antigravity.agentSidePanelInputBox"], [data-testid="tool-group-collapsible"], [data-testid="worked-for-collapsible"], [data-testid="progress-updates-collapsible"], [data-testid="ephemeral-tool-status"], [data-testid="settings-sidebar"]';
 
   function isOwnNode(n) {
     const el = n && (n.nodeType === 1 ? n : n.parentElement);

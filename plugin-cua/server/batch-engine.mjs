@@ -213,6 +213,9 @@ export function validateSingleAction(step, index = 0) {
       error: `${prefix}.ref 必须为合法引用字符串（如 "@w1" 或 "@e5"）`
     };
   }
+  if (hasRef) {
+    step.ref = step.ref.trim().toLowerCase();
+  }
 
   const hasX = step.x !== undefined && step.x !== null;
   const hasY = step.y !== undefined && step.y !== null;
@@ -740,6 +743,9 @@ function unwrapObservation(raw) {
   if (raw.observation && typeof raw.observation === 'object') {
     return raw.observation;
   }
+  if (raw.snapshot && typeof raw.snapshot === 'object') {
+    return raw.snapshot;
+  }
   if (
     Array.isArray(raw.elements) ||
     Array.isArray(raw.nodes) ||
@@ -937,9 +943,11 @@ export function createBatchEngine({
         deduplicated: false
       };
       const skipCache =
-        outcome?.code === 'CONSENT_DENIED' ||
-        outcome?.code === 'CONSENT_REQUIRED' ||
-        (!mutatingStepDispatched && NON_CACHEABLE_PRE_MUTATION_CODES.has(outcome?.code));
+        (!mutatingStepDispatched && (
+          outcome?.code === 'CONSENT_DENIED' ||
+          outcome?.code === 'CONSENT_REQUIRED' ||
+          NON_CACHEABLE_PRE_MUTATION_CODES.has(outcome?.code)
+        ));
       if (cleanIdempotencyKey && !skipCache) {
         idempotencyCache.set(cleanIdempotencyKey, {
           ...payload,
@@ -1213,6 +1221,9 @@ export function createBatchEngine({
         if (isMutating) {
           mutatingStepDispatched = true;
         }
+        const stepTimeoutMs = step.op === 'wait_for'
+          ? Math.max(20_000, (Number(wireStep.timeoutMs ?? wireStep.ms ?? wireStep.durationMs) || 5000) + 10_000)
+          : undefined;
         actResp = await doAct(wireStep, {
           stepIndex: i,
           target,
@@ -1220,6 +1231,7 @@ export function createBatchEngine({
           hwnd,
           tabId,
           ...(effectiveStepMouseMode ? { mouseMode: effectiveStepMouseMode } : {}),
+          ...(stepTimeoutMs ? { timeoutMs: stepTimeoutMs } : {}),
           idempotencyKey: cleanIdempotencyKey ? `${cleanIdempotencyKey}:${i}` : undefined
         });
       } catch (actErr) {
@@ -1230,7 +1242,18 @@ export function createBatchEngine({
             code: 'USER_ESC_ABORTED',
             abortedByEsc: true,
             handoffRequired: true,
-            error: '[USER_ESC_ABORTED] 用户按下 Esc 急刹，已立即中止后续动作',
+            error: '[USER_ESC_ABORTED] 用户按下 Esc 紧急中断，已立即中止后续动作',
+            failedStepIndex: i,
+            completedSteps: i,
+            totalSteps: actions.length,
+            stepResults
+          });
+        }
+        if (mutatingStepDispatched) {
+          return finishAndCache({
+            ok: false,
+            code: actErr?.code || 'ACT_EXECUTION_ERROR',
+            error: String(actErr?.message || actErr || `第 ${i + 1} 步执行异常`),
             failedStepIndex: i,
             completedSteps: i,
             totalSteps: actions.length,
@@ -1304,9 +1327,9 @@ export function createBatchEngine({
         lastMutatingFinishedAt = nowFn();
       }
 
-      const inlineObs = actResp?.observation && typeof actResp.observation === 'object'
+      const inlineObs = (actResp?.observation && typeof actResp.observation === 'object')
         ? actResp.observation
-        : null;
+        : (actResp?.snapshot && typeof actResp.snapshot === 'object' ? actResp.snapshot : null);
 
       if (inlineObs) {
         const inlineCaptcha = detectCaptchaOrChallenge(inlineObs);
@@ -1464,6 +1487,8 @@ export function createBatchEngine({
             stepResults
           });
         }
+        const finalCtrlFail = inspectObserveControlFailure(finalResp, { completedSteps: actions.length });
+        if (finalCtrlFail) return finalCtrlFail;
         const finalRaw = unwrapObservation(finalResp);
         if (finalRaw) {
           const finalCaptcha = detectCaptchaOrChallenge(finalRaw);

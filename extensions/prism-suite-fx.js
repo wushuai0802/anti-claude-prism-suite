@@ -2334,15 +2334,15 @@
             }
           });
         }
-      }, { signal, passive: true });
+      }, { signal: sig, passive: true });
 
       navEl.addEventListener('pointerout', (e) => {
         if (!railHoveredDot) return;
         const rel = e.relatedTarget;
         if (!rel || !railHoveredDot.contains(rel)) hideRailTip();
-      }, { signal, passive: true });
+      }, { signal: sig, passive: true });
 
-      navEl.addEventListener('pointerleave', hideRailTip, { signal, passive: true });
+      navEl.addEventListener('pointerleave', hideRailTip, { signal: sig, passive: true });
     }
 
     function updateRailActiveDot(navOverride = null) {
@@ -3053,7 +3053,14 @@
     }
 
     function isComposerReadyAndEmptyForAutoResume() {
-      const editor = typeof bus.getComposerEl === 'function' ? bus.getComposerEl() : null;
+      const root =
+        (typeof bus.getInputBoxEl === 'function' ? bus.getInputBoxEl() : null) ||
+        (typeof bus.getComposerEl === 'function' ? bus.getComposerEl() : null);
+      if (!root || !root.isConnected) return false;
+      const editableSel = '[data-lexical-editor="true"], [contenteditable="true"], textarea, input';
+      const editor = (typeof root.matches === 'function' && root.matches(editableSel))
+        ? root
+        : (typeof root.querySelector === 'function' ? root.querySelector(editableSel) : null);
       if (!editor || !editor.isConnected) return false;
       const r = editor.getBoundingClientRect ? editor.getBoundingClientRect() : null;
       if (r && r.width <= 0 && r.height <= 0) return false;
@@ -4090,6 +4097,11 @@
                 updateAutoSwitchCountdownUi();
               }
               return;
+            }
+            if (autoSwitchRt.paused && autoSwitchRt.pausedByTyping) {
+              autoSwitchRt.paused = false;
+              autoSwitchRt.pausedByTyping = false;
+              updateAutoSwitchCountdownUi();
             }
             if (autoSwitchRt.paused) {
               return;

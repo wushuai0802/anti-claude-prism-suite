@@ -396,7 +396,10 @@ export function writeWindowsShortcutArguments(filePath, nextArguments = '') {
 }
 
 function queryRegShellFolderValue(valueName, env, execRegFn) {
-  const runReg = execRegFn || ((args) => execFileSync('reg.exe', args, {
+  const winRoot = env?.SystemRoot || env?.WINDIR || process.env.SystemRoot || 'C:\\Windows';
+  const sysRegExe = path.join(winRoot, 'System32', 'reg.exe');
+  const regBin = fs.existsSync(sysRegExe) ? sysRegExe : 'reg.exe';
+  const runReg = execRegFn || ((args) => execFileSync(regBin, args, {
     encoding: 'utf8',
     timeout: 2500,
     windowsHide: true,

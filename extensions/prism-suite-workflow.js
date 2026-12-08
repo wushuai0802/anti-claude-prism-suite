@@ -900,7 +900,8 @@
         i18nExtraMode: i18nMode,
         inlineEditHelper: p.inlineEditHelper !== false,
         sessionFork: p.sessionFork !== false,
-        promptEnhancer: p.promptEnhancer !== false
+        promptEnhancer: p.promptEnhancer !== false,
+        turnFileCards: p.turnFileCards !== false
       };
     }
 
@@ -3474,15 +3475,15 @@
       const clean = String(targetPath || '').trim();
       if (!clean) return;
       if (typeof window.__agProjectCall === 'function') {
-        const wslDistro = typeof detectWslDistroFromDom === 'function' ? detectWslDistroFromDom() : '';
+        const wslDistro = typeof detectActiveWslDistro === 'function' ? detectActiveWslDistro() : '';
         window.__agProjectCall('revealInOsFileManager', { targetPath: clean, wslDistro }, 6000)
           .then((res) => {
             if (res && res.ok) {
-              safeToast('已在系统文件管理器中定位');
+              notifyWorkflowToast('已在系统文件管理器中定位');
             } else if (window.electronNative && typeof window.electronNative.revealInFilePicker === 'function') {
               try { void window.electronNative.revealInFilePicker(clean); } catch {}
             } else {
-              safeToast(res?.error || '未能打开文件所在位置');
+              notifyWorkflowToast(res?.error || '未能打开文件所在位置');
             }
           })
           .catch(() => {
@@ -3525,21 +3526,21 @@
           ico: '📋',
           label: '复制完整路径',
           run: () => {
-            writeClipboardText(item.path).then((ok) => safeToast(ok ? '已复制完整路径' : '复制失败'));
+            writeClipboardText(item.path).then((ok) => notifyWorkflowToast(ok ? '已复制完整路径' : '复制失败'));
           }
         },
         {
           ico: '📝',
           label: '复制文件名',
           run: () => {
-            writeClipboardText(item.name).then((ok) => safeToast(ok ? `已复制 ${item.name}` : '复制失败'));
+            writeClipboardText(item.name).then((ok) => notifyWorkflowToast(ok ? `已复制 ${item.name}` : '复制失败'));
           }
         },
         {
           ico: '✦',
           label: '在 Prism 文件工作台查看',
           run: () => {
-            if (typeof bus.openWorkbench === 'function') bus.openWorkbench('files');
+            if (typeof bus.openWorkbench === 'function') bus.openWorkbench('browse');
           }
         }
       ];
@@ -4723,6 +4724,10 @@
               if (key === 'inlineEditHelper' || key === 'sessionFork') {
                 if (key === 'inlineEditHelper' && cur) closeActiveInlineEditor();
                 syncTurnActionBars();
+              }
+              if (key === 'turnFileCards') {
+                if (cur) closeFileCardContextMenu();
+                syncTurnFileCards(true);
               }
               return true;
             }

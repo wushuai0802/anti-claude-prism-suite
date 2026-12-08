@@ -54,9 +54,10 @@ foreach ($requiredBridge in @("manifest.json", "background.js", "popup.html", "p
     }
 }
 
+$WinRoot = if ($env:SystemRoot) { $env:SystemRoot } else { "C:\Windows" }
 $CscCandidates = @(
-    "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe",
-    "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+    (Join-Path $WinRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+    (Join-Path $WinRoot "Microsoft.NET\Framework\v4.0.30319\csc.exe")
 )
 $CscExe = $null
 foreach ($candidate in $CscCandidates) {

@@ -10,7 +10,7 @@ const NON_SECRET_TOKEN_KEY_RE =
   /(?:^|[_.-])(?:max|min|total|input|output|prompt|completion|cached|reasoning)[_-]?tokens?$|^token[_-]?(?:unit|count|limit|budget|type|uri)s?$/i;
 
 const SENSITIVE_KEY_ASSIGNMENT_RE =
-  /((["'])?\b([A-Za-z0-9_.-]*(?:aws_secret_access_key|x-goog-api-key|x-api-key|api[_-]?key|client[_-]?secret|access[_-]?key|private[_-]?key|secret[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|password|passwd|pwd|secret|token))\b\2?[ \t]*[:=][ \t]*)("([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|[^\s,;'"`}\]]+)/gi;
+  /((["'])?\b([A-Za-z0-9_.-]*(?:aws_secret_access_key|x-goog-api-key|x-api-key|api[_-]?key|client[_-]?secret|access[_-]?key|private[_-]?key|secret[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|session[_-]?token|id[_-]?token|set-cookie|cookie|authorization|password|passwd|pwd|secret|token))\b\2?[ \t]*[:=][ \t]*)("([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\r\n]*)$|'([^'\r\n]*)$|[^\s,;'"`{}\[\]]+)/gi;
 
 /**
  * Comprehensively redacts credentials, tokens, private keys, auth headers,
@@ -26,9 +26,9 @@ export function redactSensitiveText(input) {
     '[REDACTED_PRIVATE_KEY]'
   );
 
-  // 2. URL embedded credentials: scheme://user:pass@host -> scheme://[REDACTED_AUTH]@host
+  // 2. URL embedded credentials: scheme://user:pass@host -> scheme://[REDACTED_AUTH]@host (no ':' overlap to avoid O(N^2) ReDoS)
   out = out.replace(
-    /\b([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@'"`]+(?::[^/\s@'"`]*)?)@(?=[A-Za-z0-9.-]|\[)/g,
+    /\b([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@'"`:]+(?::[^/\s@'"`]*)?)@(?=[A-Za-z0-9.-]|\[)/g,
     '$1[REDACTED_AUTH]@'
   );
 
@@ -37,18 +37,18 @@ export function redactSensitiveText(input) {
 
   // 4. Explicit API key headers (x-goog-api-key / x-api-key)
   out = out.replace(
-    /\b((?:x-goog-api-key|x-api-key)[ \t]*:[ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"`}\]]+)/gi,
+    /\b((?:x-goog-api-key|x-api-key)[ \t]*:[ \t]*)(?:"[^"\r\n]*(?:"|$)|'[^'\r\n]*(?:'|$)|[^\s,;'"`{}\[\]]+)/gi,
     '$1[REDACTED_API_KEY]'
   );
 
   // 5. HTTP Basic & Bearer authorization schemes (lookahead preserves trailing '=' padding consumption)
   out = out.replace(/\b(Basic[ \t]+)[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=])/gi, '$1[REDACTED_BASIC_AUTH]');
-  out = out.replace(/\b(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{8,}(?![A-Za-z0-9._~+/=-])/gi, '$1[REDACTED_TOKEN]');
+  out = out.replace(/\b(Bearer[ \t]+)[A-Za-z0-9._~+/=:-]{8,}(?![A-Za-z0-9._~+/=:-])/gi, '$1[REDACTED_TOKEN]');
 
   // 6. AWS Access Key IDs & aws_secret_access_key
   out = out.replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, '[REDACTED_AWS_KEY]');
   out = out.replace(
-    /\b(aws_secret_access_key[ \t]*[:=][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;'"`}\]]+)/gi,
+    /\b(aws_secret_access_key[ \t]*[:=][ \t]*)(?:"[^"\r\n]*(?:"|$)|'[^'\r\n]*(?:'|$)|[^\s,;'"`{}\[\]]+)/gi,
     '$1[REDACTED_AWS_SECRET]'
   );
 
@@ -72,21 +72,26 @@ export function redactSensitiveText(input) {
   // 11. JSON / YAML / ENV / INI / CLI credential assignments
   out = out.replace(
     SENSITIVE_KEY_ASSIGNMENT_RE,
-    (full, prefix, _keyQuote, keyName, rawVal, dqInner, sqInner) => {
+    (full, prefix, _keyQuote, keyName, rawVal, dqInner, sqInner, dqTrunc, sqTrunc) => {
       if (NON_SECRET_TOKEN_KEY_RE.test(keyName)) {
         return full;
       }
-      const inner = dqInner !== undefined ? dqInner : (sqInner !== undefined ? sqInner : rawVal);
+      const inner =
+        dqInner !== undefined ? dqInner :
+        sqInner !== undefined ? sqInner :
+        dqTrunc !== undefined ? dqTrunc :
+        sqTrunc !== undefined ? sqTrunc : rawVal;
       const trimmedInner = String(inner ?? '').trim();
       if (
         !trimmedInner ||
         /^(?:null|true|false|undefined|\d+)$/i.test(trimmedInner) ||
-        trimmedInner.startsWith('[REDACTED')
+        trimmedInner.startsWith('[REDACTED') ||
+        (keyName.toLowerCase() === 'authorization' && dqInner === undefined && sqInner === undefined && dqTrunc === undefined && sqTrunc === undefined && /^(?:bearer|basic)$/i.test(trimmedInner))
       ) {
         return full;
       }
-      if (dqInner !== undefined) return `${prefix}"[REDACTED]"`;
-      if (sqInner !== undefined) return `${prefix}'[REDACTED]'`;
+      if (dqInner !== undefined || dqTrunc !== undefined) return `${prefix}"[REDACTED]"`;
+      if (sqInner !== undefined || sqTrunc !== undefined) return `${prefix}'[REDACTED]'`;
       return `${prefix}[REDACTED]`;
     }
   );
@@ -140,13 +145,14 @@ const PRISM_PROTECTED_FILES = new Set([
   'cua-vault.dpapi',
   'cua-vault.json',
   'cua-settings.json',
+  'codex-subagent.json',
   'ui-prefs.json'
 ]);
 
 function isUncString(rawPath) {
   if (typeof rawPath !== 'string') return false;
   const trimmed = rawPath.trim();
-  return trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+  return /^[\\/]{2}/.test(trimmed);
 }
 
 export function safeRealpathSync(targetPath) {
@@ -237,6 +243,9 @@ export function isSensitiveFilePath(rawPath, { forWrite = false } = {}) {
   const withoutDrivePrefix = trimmedStart.replace(/^[A-Za-z]:/, '');
   if (withoutDrivePrefix.includes(':')) return true;
 
+  // Block Windows device / extended-length prefixes (\\?\, \\.\, including mixed slashes /\?\, /\.\)
+  if (/^[\\/]{2}[?.](?:[\\/]|$)/.test(trimmedStart)) return true;
+
   const isUnc = isUncString(trimmedStart);
   const isWinDrivePath = /^[A-Za-z]:/.test(trimmedStart);
   const norm = (isUnc || (isWinDrivePath && process.platform !== 'win32'))
@@ -248,7 +257,8 @@ export function isSensitiveFilePath(rawPath, { forWrite = false } = {}) {
   }
 
   // Never touch fs/realpath on UNC paths (avoids NTLM/SMB network packets) or foreign-OS drive strings
-  if (!isUnc && !(isWinDrivePath && process.platform !== 'win32')) {
+  const normIsUnc = isUnc || isUncString(norm);
+  if (!normIsUnc && !(isWinDrivePath && process.platform !== 'win32')) {
     try {
       const resolvedReal = realpathNearestSafe(norm);
       if (resolvedReal && resolvedReal !== norm && checkLexicalSensitivePath(resolvedReal, forWrite)) {

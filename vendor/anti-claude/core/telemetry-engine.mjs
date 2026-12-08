@@ -1389,8 +1389,10 @@ export function createTelemetryEngine({
       isUncPath(activeTargetPath) &&
       nowMs - (cached.at || 0) < UNC_LIVE_MIN_REFRESH_MS
     );
+    let servedSig = activeTargetSig;
     if (!force && cached && (cached.sig === activeTargetSig || withinUncThrottle)) {
       detail = cached.payload;
+      servedSig = cached.sig || activeTargetSig;
     } else {
       try {
         detail = parseSingleDbLiveDetail(activeTargetPath, activeTargetMtime, limitSteps);
@@ -1403,10 +1405,12 @@ export function createTelemetryEngine({
         } else if (cached?.payload?.hasData) {
           // Never let a transient empty/mid-write SQLite read clobber an already valid live snapshot
           detail = cached.payload;
+          servedSig = cached.sig || activeTargetSig;
         }
       } catch (err) {
         if (cached?.payload?.hasData) {
           detail = cached.payload;
+          servedSig = cached.sig || activeTargetSig;
         } else {
           return { ok: false, error: String(err?.message || err) };
         }
@@ -1414,7 +1418,7 @@ export function createTelemetryEngine({
     }
 
     const runningSubCount = subagents.filter((s) => s.running).length;
-    const rev = `${effectiveRootId}:${wantedAgent ? wantedAgent.id : 'main'}:${activeTargetSig}:${runningSubCount}:${detail?.stepCount || 0}`;
+    const rev = `${effectiveRootId}:${wantedAgent ? wantedAgent.id : 'main'}:${servedSig}:${runningSubCount}:${detail?.totalCalls || 0}`;
     if (sinceRev && sinceRev === rev && !includeCodexQuota) {
       return { ok: true, unchanged: true, rev };
     }
@@ -1634,7 +1638,7 @@ export function createTelemetryEngine({
 
     for (const item of discovered) {
       const cur = ledger.get(item.dbPath);
-      const isActiveOrWal = !item.st.sig.endsWith(':0:0') || nowMs - item.st.mtimeMs <= 86_400_000;
+      const isActiveOrWal = !item.st.sig.endsWith('|0:0') || nowMs - item.st.mtimeMs <= 86_400_000;
       if (cur && cur.sig === item.st.sig && (!force || !isActiveOrWal)) continue;
       if ((readBackoffUntil.get(item.dbPath) || 0) > nowMs) continue;
       if (scanned >= effectiveBatch) {
@@ -1699,10 +1703,13 @@ export function createTelemetryEngine({
     } else {
       granularity = 'day';
       const numDays = win === '7d' ? 7 : win === '14d' ? 14 : win === '30d' ? 30 : 182;
-      const startDayMs = todayMidnight.getTime() - (numDays - 1) * 86400000;
-      startSec = Math.floor(startDayMs / 1000);
+      const baseY = todayMidnight.getFullYear();
+      const baseM = todayMidnight.getMonth();
+      const baseD = todayMidnight.getDate();
+      const startDayDate = new Date(baseY, baseM, baseD - (numDays - 1));
+      startSec = Math.floor(startDayDate.getTime() / 1000);
       for (let i = 0; i < numDays; i++) {
-        const dayMs = startDayMs + i * 86400000;
+        const dayMs = new Date(baseY, baseM, baseD - (numDays - 1) + i).getTime();
         const dateKey = formatLocalDateKey(dayMs);
         slotIndexByKey.set(dateKey, seriesSlots.length);
         seriesSlots.push({
@@ -1771,7 +1778,8 @@ export function createTelemetryEngine({
         wsName === filterWorkspace ||
         wsPath === filterWorkspace;
 
-      const endCutoffSec = Math.floor((todayMidnight.getTime() + 86400000) / 1000);
+      const tomorrowMidnight = new Date(todayMidnight.getFullYear(), todayMidnight.getMonth(), todayMidnight.getDate() + 1);
+      const endCutoffSec = Math.floor(tomorrowMidnight.getTime() / 1000);
       for (const b of entry.buckets) {
         const bucketSec = Number(b.h) * 3600;
         if (bucketSec < startSec || bucketSec >= endCutoffSec) continue;
@@ -1784,7 +1792,9 @@ export function createTelemetryEngine({
         const passModel = !filterModel || mSlug === filterModel || mSlug === filterModelLower;
         if (!passModel && !passWorkspace) continue;
 
-        const usd = estimateTokenCostUsd(mSlug, inp, cac, out, bucketSec);
+        const usd = b.u !== undefined && Number.isFinite(Number(b.u))
+          ? Number(b.u)
+          : estimateTokenCostUsd(mSlug, inp, cac, out, bucketSec);
         const savedUsd = b.saved !== undefined ? (Number(b.saved) || 0) : estimateCacheSavedUsd(mSlug, inp, cac, bucketSec);
         const calls = Number(b.n) || 1;
 

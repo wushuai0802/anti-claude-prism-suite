@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updatedAt": "2026-12-07",
+  "updatedAt": "2026-12-08",
   "principle": "Selective adoption only: inspect breaking host/credential changes first, surface useful/fun ideas for user approval, never copy-paste wholesale or import GPL-3.0 code.",
   "upstreams": {
     "antiClaude": {
@@ -9,8 +9,8 @@
       "license": "MIT",
       "absorptionPolicy": "compat-first-selective",
       "adoptionBoundary": "仅追踪 user/extensions 加载钩子、getUsageSummary/translateText 等扩展契约变化，不打包反编译核心逻辑。",
-      "baselineTag": "v3.1.20",
-      "baselineCommit": "1e93010",
+      "baselineTag": "v3.1.21",
+      "baselineCommit": "fa6a3c8",
       "watchedPaths": [
         "core/daemon.mjs",
         "core/runtime.js",
@@ -36,8 +36,8 @@
       "license": "MIT",
       "absorptionPolicy": "selective-feature-ideas",
       "adoptionBoundary": "关注 Antigravity 凭据库路径变动与有趣轻量小工具/视觉创意；不照搬全盘重写与闭环强耦合逻辑。",
-      "baselineTag": "v2.20.0-beta.19",
-      "baselineCommit": "96f7b06",
+      "baselineTag": "v2.20.0",
+      "baselineCommit": "6b483d6",
       "watchedPaths": [
         "lib/credential-vault.mjs",
         "extensions/",
@@ -57,8 +57,8 @@
       "license": "GPL-3.0",
       "absorptionPolicy": "inspiration-only-no-code",
       "adoptionBoundary": "Clean-Room 红线：仅提取排版/动效交互思路供用户选择，严禁复制或移植任何 GPL-3.0 源码。",
-      "baselineTag": "v1.0.9-beta.6",
-      "baselineCommit": "6af059a",
+      "baselineTag": "v1.0.9-beta.10",
+      "baselineCommit": "6a8919d",
       "watchedPaths": [
         "CHANGELOG.md",
         "README.md"
@@ -115,7 +115,7 @@
       "absorptionPolicy": "clean-room-browser-protocol",
       "adoptionBoundary": "关注 --extension 浏览器扩展桥协议与无障碍快照压缩策略；不捆绑重型浏览器驱动，若复用 Apache-2.0 代码片段须同步登记 THIRD_PARTY_NOTICES.md。",
       "baselineTag": "v0.0.86",
-      "baselineCommit": "1c32920",
+      "baselineCommit": "24f972d",
       "watchedPaths": [
         "src/",
         "cli.js",
@@ -155,8 +155,8 @@
       "license": "GPL-3.0",
       "absorptionPolicy": "inspiration-only-no-code",
       "adoptionBoundary": "Clean-Room 红线：仅参考公开遥测指标维度与图表交互创意供用户选择，严禁读取、复制或移植任何 GPL-3.0 源码。",
-      "baselineTag": "v1.2.10",
-      "baselineCommit": "dd2e81d",
+      "baselineTag": "v1.3.1",
+      "baselineCommit": "b609f6f",
       "watchedPaths": [
         "README.md",
         "README.zh-CN.md",

@@ -930,7 +930,11 @@
           if (!state.openTargets.menuOpen || state.openTargets.activeIndex !== idx) return;
         }
         renderOpenWithMenu();
-        positionOpenWithMenu(anchorBtn);
+        // loadOpenTargets() triggers render(), replacing listContainer.innerHTML and detaching anchorBtn; re-query live button
+        const liveAnchor =
+          (anchorBtn && anchorBtn.isConnected ? anchorBtn : null) ||
+          listContainer.querySelector(`button[data-action="open-with"][data-index="${idx}"]`);
+        if (liveAnchor) positionOpenWithMenu(liveAnchor);
         scheduleSizeSync();
       }
 

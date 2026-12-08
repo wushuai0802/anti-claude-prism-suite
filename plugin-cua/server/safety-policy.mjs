@@ -232,10 +232,18 @@ function findSensitiveToken(text) {
 }
 
 function safeDecodeUri(raw) {
+  const s = String(raw || '');
   try {
-    return decodeURIComponent(raw);
+    return decodeURIComponent(s);
   } catch {
-    return raw;
+    // Decode valid %XX sequences even when an unrelated malformed '%' appears later (e.g. trailing '?%')
+    return s.replace(/%[0-9a-fA-F]{2}/g, (m) => {
+      try {
+        return decodeURIComponent(m);
+      } catch {
+        return m;
+      }
+    });
   }
 }
 
@@ -616,8 +624,11 @@ export function evaluateUrlSafety(rawUrl, options = {}) {
     };
   }
 
-  const host = parsed.hostname.toLowerCase();
-  const fullPath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+  const decodedPath = safeDecodeUri(parsed.pathname).replace(/\/{2,}/g, '/');
+  const decodedSearch = safeDecodeUri(parsed.search);
+  const decodedHash = safeDecodeUri(parsed.hash);
+  const fullPath = `${decodedPath}${decodedSearch}${decodedHash}`;
 
   if (PASSWORD_SETTINGS_HOSTS.has(host) || PASSWORD_SETTINGS_PATH_RE.test(fullPath)) {
     return {
@@ -630,7 +641,7 @@ export function evaluateUrlSafety(rawUrl, options = {}) {
   if (
     PAYMENT_CHECKOUT_HOSTS.has(host) ||
     PAYMENT_CHECKOUT_PATH_RE.test(fullPath) ||
-    (host.endsWith('.paypal.com') && /\/(?:checkoutnow|signin|cgi-bin\/webscr)/i.test(fullPath))
+    ((host === 'paypal.com' || host.endsWith('.paypal.com')) && /\/(?:checkoutnow|signin|cgi-bin\/webscr)/i.test(fullPath))
   ) {
     return {
       allowed: false,
@@ -1009,14 +1020,15 @@ export function evaluateActionSafety(action, context = {}) {
     context.observation ?? (Array.isArray(context.elements) ? { elements: context.elements } : null)
   );
 
-  if (!targetEl && typeof action.ref === 'string' && action.ref) {
+  if (!targetEl && typeof action.ref === 'string' && action.ref.trim()) {
+    const normRef = action.ref.trim().toLowerCase();
     if (context.elementsByRef instanceof Map) {
-      targetEl = context.elementsByRef.get(action.ref) ?? null;
+      targetEl = context.elementsByRef.get(action.ref) ?? context.elementsByRef.get(normRef) ?? null;
     } else if (context.elementsByRef && typeof context.elementsByRef === 'object') {
-      targetEl = context.elementsByRef[action.ref] ?? null;
+      targetEl = context.elementsByRef[action.ref] ?? context.elementsByRef[normRef] ?? null;
     }
     if (!targetEl) {
-      targetEl = flatElements.find((el) => (el.ref ?? el.id) === action.ref) ?? null;
+      targetEl = flatElements.find((el) => String(el.ref ?? el.id ?? '').trim().toLowerCase() === normRef) ?? null;
     }
   }
 
@@ -1118,11 +1130,12 @@ export function detectCaptchaOrChallenge(observation) {
   if (observation.captcha && typeof observation.captcha === 'object' && observation.captcha.detected === true) {
     const rawKind = String(observation.captcha.kind || observation.captcha.provider || 'captcha')
       .trim()
-      .toLowerCase();
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '') || 'captcha';
     return {
       detected: true,
-      kind: rawKind || 'captcha',
-      reason: String(observation.captcha.reason || '检测到页面人机验证挑战组件'),
+      kind: rawKind,
+      reason: `检测到页面人机验证挑战 (${rawKind})，请人工完成验证`,
       handoffTag: '[HANDOFF REQUIRED: CAPTCHA_DETECTED]'
     };
   }

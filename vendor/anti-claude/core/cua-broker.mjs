@@ -105,7 +105,7 @@ export function discoverWslAdapterIpv4(networkInterfaces = os.networkInterfaces(
       const isV4 = entry.family === 'IPv4' || entry.family === 4;
       if (!isV4) continue;
       const ip = String(entry.address || '').trim();
-      if (!ip || ip === '0.0.0.0' || ip.startsWith('127.')) continue;
+      if (!ip || ip === '0.0.0.0' || ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
       return ip;
     }
   }
@@ -1291,6 +1291,19 @@ export function createCuaBroker(options = {}) {
   function getStatusSnapshot(windowsOverride = null) {
     const now = Date.now();
     checkAndExpireConsent(now);
+    const vaultOrigin = String(vaultBroker.getConfiguredServerOrigin() || '').trim().toLowerCase().replace(/\.+(?=:|$)/, '');
+    const visibleTabs = vaultOrigin
+      ? armedTabs.filter((t) => {
+          try {
+            const o = new URL(String(t?.url || t?.armedOrigin || '')).origin.toLowerCase().replace(/\.+(?=:|$)/, '');
+            return o !== vaultOrigin;
+          } catch {
+            return true;
+          }
+        })
+      : [...armedTabs];
+    // In Autopilot mode (no consent gate), surface active Esc latch so subsequent tool calls abort instead of silently continuing
+    const escLatched = Boolean(autopilot && now < pendingEscAbortUntil);
     return {
       ok: true,
       state,
@@ -1300,9 +1313,11 @@ export function createCuaBroker(options = {}) {
       expiresAtIso: expiresAt ? new Date(expiresAt).toISOString() : null,
       remainingSec: getRemainingSec(now),
       scope,
+      abortedByEsc: escLatched,
+      ...(escLatched ? { code: 'USER_ESC_ABORTED' } : {}),
       handoffReason: state === CUA_STATES.PAUSED_HANDOFF ? handoffReason : null,
       windows: Array.isArray(windowsOverride) ? windowsOverride : lastWindows,
-      armedTabs: [...armedTabs],
+      armedTabs: visibleTabs,
       mouseMode,
       vault: vaultBroker.getPublicStatus(),
       vaultServerOrigin: vaultBroker.getConfiguredServerOrigin(),
@@ -1446,7 +1461,7 @@ export function createCuaBroker(options = {}) {
 
   async function handleStatus(payload) {
     checkAndExpireConsent();
-    if (payload?.refreshWindows === true || (payload?.includeWindows === true && lastWindows.length === 0)) {
+    if (payload?.refreshWindows === true || payload?.includeWindows === true) {
       const winRes = await runWorker({
         mode: 'cmd',
         cmd: 'list-windows',
@@ -2027,7 +2042,7 @@ export function createCuaBroker(options = {}) {
         delete safeStep.__brokerInjectedVault;
       }
 
-      const rawBrowserOp = String(cleanPayload?.op || cleanPayload?.action || safeStep?.op || safeStep?.action || '').trim().toLowerCase();
+      const rawBrowserOp = String(safeStep?.op || safeStep?.action || cleanPayload?.op || cleanPayload?.action || '').trim().toLowerCase();
       if (rawBrowserOp === 'vault_fill_and_submit' || rawBrowserOp === 'vault_fill_totp') {
         let material;
         try {
@@ -2088,7 +2103,13 @@ export function createCuaBroker(options = {}) {
           state
         };
       }
-      if (reply?.code === 'CAPTCHA_HANDOFF' || reply?.handoffRequired === true || reply?.pausedHandoff === true) {
+      if (
+        reply?.code === 'CAPTCHA_HANDOFF' ||
+        reply?.code === 'CAPTCHA_HUMAN_REQUIRED' ||
+        reply?.captcha?.detected === true ||
+        reply?.handoffRequired === true ||
+        reply?.pausedHandoff === true
+      ) {
         await handlePauseHandoff({ reason: reply.reason || reply.error });
       }
       return reply;

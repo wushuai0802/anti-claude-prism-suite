@@ -2073,9 +2073,9 @@ function assertSafeRelativeTarEntryPath(entryPath) {
   if (clean.startsWith('/') || clean.startsWith('\\') || /^[A-Za-z]:/.test(clean)) {
     throw Object.assign(new Error(`归档包含绝对路径，已中止解压: ${clean.slice(0, 120)}`), { code: 'UNSAFE_TAR_ENTRY' });
   }
-  const segs = clean.split(/[\\/]+/);
-  if (segs.includes('..')) {
-    throw Object.assign(new Error(`归档包含路径穿越条目，已中止解压: ${clean.slice(0, 120)}`), { code: 'UNSAFE_TAR_ENTRY' });
+  const segs = clean.split(/[\\/]+/).filter(Boolean);
+  if (segs.includes('..') || segs.some((seg) => seg.includes(':'))) {
+    throw Object.assign(new Error(`归档包含路径穿越或非法盘符/冒号条目，已中止解压: ${clean.slice(0, 120)}`), { code: 'UNSAFE_TAR_ENTRY' });
   }
 }
 
@@ -2111,9 +2111,32 @@ function parsePaxRecordsPath(payloadBuf) {
   return foundPath;
 }
 
+const SAFE_PAX_GLOBAL_KEYS = new Set(['comment']);
+
+function assertSafePaxGlobalHeader(payloadBuf) {
+  let pos = 0;
+  while (pos < payloadBuf.length) {
+    const spaceIdx = payloadBuf.indexOf(0x20, pos);
+    if (spaceIdx <= pos) {
+      throw Object.assign(new Error('归档包含格式异常的 PAX 全局扩展头 (type=g)，已中止解压'), { code: 'UNSAFE_TAR_ENTRY' });
+    }
+    const recLen = parseInt(payloadBuf.subarray(pos, spaceIdx).toString('ascii'), 10);
+    if (!Number.isInteger(recLen) || recLen <= (spaceIdx - pos + 1) || pos + recLen > payloadBuf.length) {
+      throw Object.assign(new Error('归档包含损坏的 PAX 全局扩展头 (type=g)，已中止解压'), { code: 'UNSAFE_TAR_ENTRY' });
+    }
+    const kv = payloadBuf.subarray(spaceIdx + 1, pos + recLen - 1).toString('utf8');
+    const eqIdx = kv.indexOf('=');
+    const key = eqIdx > 0 ? kv.slice(0, eqIdx).trim() : '';
+    if (!key || !SAFE_PAX_GLOBAL_KEYS.has(key)) {
+      throw Object.assign(new Error(`归档 PAX 全局扩展头包含高危覆写键 (${key || 'unknown'})，已中止解压`), { code: 'UNSAFE_TAR_ENTRY' });
+    }
+    pos += recLen;
+  }
+}
+
 export function auditTarGzBufferSafe(tarBuf) {
   if (!Buffer.isBuffer(tarBuf) || tarBuf.length < 2 || tarBuf[0] !== 0x1f || tarBuf[1] !== 0x8b) {
-    return;
+    throw Object.assign(new Error('归档不是有效的 gzip 压缩包，已拒绝跳过二进制安全审计'), { code: 'UNSAFE_TAR_ENTRY' });
   }
   const MAX_TAR_ENTRIES = 2500;
   const rawTar = zlib.gunzipSync(tarBuf, { maxOutputLength: 64 * 1024 * 1024 });
@@ -2144,7 +2167,10 @@ export function auditTarGzBufferSafe(tarBuf) {
 
     const typeByte = hdr[156];
     const typeChar = typeByte === 0 ? '0' : String.fromCharCode(typeByte);
-    if (typeChar === 'g') continue;
+    if (typeChar === 'g') {
+      assertSafePaxGlobalHeader(payload);
+      continue;
+    }
     if (typeChar === 'x') {
       pendingPaxPath = parsePaxRecordsPath(payload);
       continue;
@@ -2196,6 +2222,7 @@ async function installPluginFromTarballSafely({
   tarballUrl,
   sourceTarUrl = '',
   sourceShaUrl = '',
+  allowUnverifiedTagTarball = false,
   fetchImpl,
   token,
   execFn,
@@ -2203,8 +2230,10 @@ async function installPluginFromTarballSafely({
   extensionsOnly = false,
   pluginOnly = false
 }) {
-  if (Boolean(sourceTarUrl) !== Boolean(sourceShaUrl)) {
-    throw Object.assign(new Error('官方源码包缺少配套 SHA-256 校验文件，已拒绝降级安装'), { code: 'SHA256_MISSING' });
+  if (!sourceTarUrl || !sourceShaUrl) {
+    if (!allowUnverifiedTagTarball || Boolean(sourceTarUrl) !== Boolean(sourceShaUrl)) {
+      throw Object.assign(new Error('官方源码包缺少配套 SHA-256 校验文件，已拒绝降级安装'), { code: 'SHA256_MISSING' });
+    }
   }
   const effectiveTarUrl = sourceTarUrl && sourceShaUrl ? sourceTarUrl : tarballUrl;
   if (!effectiveTarUrl) {
@@ -2297,6 +2326,90 @@ async function runWindowsInstallerWithFallback(exePath, args, { execFn, wsl, tmp
   }
 }
 
+export async function fetchLatestReleaseFromAtom({
+  repo = PRISM_OFFICIAL_REPO,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const safeRepo = String(repo || '').trim();
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(safeRepo)) {
+    throw new Error('无效的 GitHub 仓库标识');
+  }
+  const atomUrl = `https://github.com/${safeRepo}/releases.atom`;
+  const res = await fetchWithSystemProxyFallback(
+    atomUrl,
+    {
+      headers: {
+        'User-Agent': 'anti-claude-prism-suite/1.3',
+        Accept: 'application/atom+xml, application/xml;q=0.9, text/xml;q=0.8'
+      },
+      redirect: 'follow'
+    },
+    {
+      fetchImpl,
+      timeoutMs: 9000,
+      maxBytes: 1024 * 1024,
+      allowedRedirectHosts: new Set(['github.com'])
+    }
+  );
+  if (!res || !res.ok) {
+    throw new Error(`releases.atom HTTP ${res?.status || 'ERR'}`);
+  }
+  const maxAtomBytes = 1024 * 1024;
+  const declaredLen = Number(res.headers?.get?.('content-length') || 0);
+  if (Number.isFinite(declaredLen) && declaredLen > maxAtomBytes) {
+    throw Object.assign(new Error('GitHub releases.atom 响应体积超限'), { code: 'DOWNLOAD_TOO_LARGE' });
+  }
+  let xml = '';
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const buf = Buffer.from(value);
+        total += buf.length;
+        if (total > maxAtomBytes) {
+          throw Object.assign(new Error('GitHub releases.atom 响应体积超限'), { code: 'DOWNLOAD_TOO_LARGE' });
+        }
+        chunks.push(buf);
+      }
+    } finally {
+      try { await reader.cancel(); } catch {}
+    }
+    xml = Buffer.concat(chunks, total).toString('utf8');
+  } else {
+    xml = String(await res.text());
+    if (Buffer.byteLength(xml, 'utf8') > maxAtomBytes) {
+      throw Object.assign(new Error('GitHub releases.atom 响应体积超限'), { code: 'DOWNLOAD_TOO_LARGE' });
+    }
+  }
+  const entryMatch = xml.match(/<entry\b[^>]*>([\s\S]*?)<\/entry>/i);
+  if (!entryMatch) {
+    throw new Error('releases.atom 未包含发布条目');
+  }
+  const entry = entryMatch[1];
+  const hrefMatch = entry.match(/<link\b[^>]*href=["'](https:\/\/github\.com\/[^"']+\/releases\/tag\/([^"'/?#]+))["']/i);
+  const idMatch = entry.match(/<id>[^<]*\/([^</\s]+)<\/id>/i);
+  const rawTag = decodeURIComponent(String((hrefMatch && hrefMatch[2]) || (idMatch && idMatch[1]) || '').trim());
+  if (!rawTag || !/^v?\d+\.\d+\.\d+/.test(rawTag)) {
+    throw new Error('releases.atom 未解析到有效版本号');
+  }
+  const titleMatch = entry.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const updatedMatch = entry.match(/<updated>([^<]+)<\/updated>/i);
+  const titleText = titleMatch ? titleMatch[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/<[^>]+>/g, '').trim() : rawTag;
+  return {
+    tag_name: rawTag,
+    name: titleText || rawTag,
+    published_at: updatedMatch ? updatedMatch[1].trim() : '',
+    html_url: hrefMatch ? hrefMatch[1] : `https://github.com/${safeRepo}/releases/tag/${rawTag}`,
+    body: '',
+    assets: [],
+    _fromAtomFallback: true
+  };
+}
+
 export async function checkPrismSelfUpdate({
   currentVersion = '0.0.0',
   repo = PRISM_OFFICIAL_REPO,
@@ -2309,13 +2422,22 @@ export async function checkPrismSelfUpdate({
   const effectiveEtagFile = etagCacheFile !== undefined
     ? etagCacheFile
     : (fetchImpl === globalThis.fetch ? DEFAULT_ETAG_CACHE_FILE : '');
-  const rel = await defaultFetchJson(`https://api.github.com/repos/${repo}/releases/latest`, {
-    fetchImpl,
-    token,
-    etagCacheFile: effectiveEtagFile,
-    allowGhCli: fetchImpl === globalThis.fetch || typeof ghExecFn === 'function',
-    ghExecFn
-  });
+  let rel;
+  try {
+    rel = await defaultFetchJson(`https://api.github.com/repos/${repo}/releases/latest`, {
+      fetchImpl,
+      token,
+      etagCacheFile: effectiveEtagFile,
+      allowGhCli: fetchImpl === globalThis.fetch || typeof ghExecFn === 'function',
+      ghExecFn
+    });
+  } catch (err) {
+    if (err && err.rateLimited) {
+      rel = await fetchLatestReleaseFromAtom({ repo, fetchImpl });
+    } else {
+      throw err;
+    }
+  }
   const latestTag = String(rel?.tag_name || '').trim();
   if (!latestTag || !/^v?\d+\.\d+\.\d+/.test(latestTag)) {
     throw new Error('未获取到有效的官方发布版本号');
@@ -2345,6 +2467,7 @@ export async function checkPrismSelfUpdate({
     publishedAt: String(rel?.published_at || '').slice(0, 16).replace('T', ' '),
     releaseName: String(rel?.name || latestTag).trim(),
     releaseUrl,
+    source: rel?._fromAtomFallback ? 'releases.atom' : 'github-api',
     highlights: extractReleaseHighlights(rel?.body || ''),
     exeAsset: exeUrl ? { name: exeRaw.name, url: exeUrl, size: Number(exeRaw.size) || 0 } : null,
     sha256Asset: shaUrl ? { name: shaRaw.name, url: shaUrl } : null,
@@ -2426,6 +2549,7 @@ export async function applyPrismSelfUpdate({
         const installerArgs = wsl ? ['--silent-install', '--no-wsl'] : ['--silent-install'];
         const runRes = await runWindowsInstallerWithFallback(exePath, installerArgs, { execFn, wsl, tmpDir });
         let wslLog = '';
+        let wslShaVerified = true;
         if (wsl && (info.sourceTarAsset?.url || info.tarballUrl)) {
           const wslRes = await installPluginFromTarballSafely({
             tarballUrl: info.tarballUrl,
@@ -2437,6 +2561,7 @@ export async function applyPrismSelfUpdate({
             pluginDir: pluginDir || path.join(os.homedir(), '.gemini', 'config', 'plugins'),
             pluginOnly: true
           });
+          wslShaVerified = Boolean(wslRes?.sha256Verified);
           wslLog = String(wslRes?.stdout || '').trim().slice(0, 400);
         }
         tryCleanupTmpDir();
@@ -2445,7 +2570,7 @@ export async function applyPrismSelfUpdate({
           updatedTo: info.latestTag,
           latestVersion: info.latestVersion,
           previousVersion: info.currentVersion,
-          sha256Verified: true,
+          sha256Verified: wsl ? wslShaVerified : true,
           sha256Prefix: actualSha.slice(0, 16),
           method: wsl ? 'wsl-split-safe-update' : 'win-silent-installer',
           needsRestart: true,

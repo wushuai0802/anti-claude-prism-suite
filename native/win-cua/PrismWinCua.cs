@@ -41,6 +41,10 @@ namespace AntiClaudePrismWinCua
 
         public const uint WM_NULL = 0x0000;
         public const uint WM_SETTEXT = 0x000C;
+        public const uint WM_GETTEXT = 0x000D;
+        public const uint WM_GETTEXTLENGTH = 0x000E;
+        public const uint MOVEFILE_REPLACE_EXISTING = 0x00000001;
+        public const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
         public const int WM_MOUSEACTIVATE = 0x0021;
         public const uint WM_KEYDOWN = 0x0100;
         public const uint WM_KEYUP = 0x0101;
@@ -478,6 +482,22 @@ namespace AntiClaudePrismWinCua
             uint fuFlags,
             uint uTimeout,
             out IntPtr lpdwResult);
+
+        [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr SendMessageTimeoutBufferW(
+            IntPtr hWnd,
+            uint Msg,
+            IntPtr wParam,
+            StringBuilder lParam,
+            uint fuFlags,
+            uint uTimeout,
+            out IntPtr lpdwResult);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool MoveFileExW(
+            string lpExistingFileName,
+            string lpNewFileName,
+            uint dwFlags);
 
         [DllImport("user32.dll", ExactSpelling = true, SetLastError = true)]
         public static extern IntPtr GetDC(IntPtr hWnd);
@@ -2154,13 +2174,9 @@ namespace AntiClaudePrismWinCua
                 physX = info.Rect.Left + (int)Math.Round((double)rawX * (double)winW / (double)iw);
                 physY = info.Rect.Top + (int)Math.Round((double)rawY * (double)winH / (double)ih);
             }
-            else if (coordSpace == "window" || JsonUtil.GetBool(step, "relative", false))
-            {
-                physX = info.Rect.Left + rawX;
-                physY = info.Rect.Top + rawY;
-            }
-            else if (rawX >= 0 && rawX <= winW && rawY >= 0 && rawY <= winH
-                && !(rawX >= info.Rect.Left && rawX <= info.Rect.Right && rawY >= info.Rect.Top && rawY <= info.Rect.Bottom))
+            else if (coordSpace == "window" || JsonUtil.GetBool(step, "relative", false)
+                || (string.IsNullOrEmpty(coordSpace) && rawX >= 0 && rawX <= winW && rawY >= 0 && rawY <= winH
+                    && (rawX < info.Rect.Left || rawX > info.Rect.Right || rawY < info.Rect.Top || rawY > info.Rect.Bottom)))
             {
                 physX = info.Rect.Left + rawX;
                 physY = info.Rect.Top + rawY;
@@ -2442,12 +2458,14 @@ namespace AntiClaudePrismWinCua
             string localErrCode = null;
             string localErrMsg = null;
 
+            int mtaCancelled = 0;
             Thread mta = new Thread((ThreadStart)delegate
             {
                 try
                 {
                     string walkNote;
                     List<UiaMtaItem> items = WalkUiaTreeMta(hwnd, info.Rect, true, out walkNote);
+                    if (Interlocked.CompareExchange(ref mtaCancelled, 0, 0) != 0) return;
                     UiaMtaItem target = null;
 
                     if (!string.IsNullOrEmpty(refId))
@@ -2574,7 +2592,11 @@ namespace AntiClaudePrismWinCua
             mta.IsBackground = true;
             mta.SetApartmentState(ApartmentState.MTA);
             mta.Start();
-            mta.Join(2200);
+            if (!mta.Join(2800))
+            {
+                Interlocked.Exchange(ref mtaCancelled, 1);
+                return false;
+            }
 
             outX = localX;
             outY = localY;
@@ -2867,12 +2889,14 @@ namespace AntiClaudePrismWinCua
             string localErrCode = null;
             string localErrMsg = null;
 
+            int textCancelled = 0;
             Thread mta = new Thread((ThreadStart)delegate
             {
                 try
                 {
                     string walkNote;
                     List<UiaMtaItem> items = WalkUiaTreeMta(hwnd, info.Rect, true, out walkNote);
+                    if (Interlocked.CompareExchange(ref textCancelled, 0, 0) != 0) return;
                     UiaMtaItem target = null;
 
                     if (!string.IsNullOrEmpty(refId))
@@ -2954,7 +2978,36 @@ namespace AntiClaudePrismWinCua
                         IntPtr ctrlHwnd = new IntPtr(nativeHandle);
                         if (ctrlHwnd == hwnd || NativeMethods.IsChild(hwnd, ctrlHwnd))
                         {
-                            string existing = clearFirst ? string.Empty : WindowSecurity.SafeGetWindowText(ctrlHwnd, 4096);
+                            if (Interlocked.CompareExchange(ref textCancelled, 0, 0) != 0) return;
+                            string existing = string.Empty;
+                            if (!clearFirst)
+                            {
+                                IntPtr lenRes = IntPtr.Zero;
+                                IntPtr lenSent = NativeMethods.SendMessageTimeoutW(
+                                    ctrlHwnd,
+                                    NativeMethods.WM_GETTEXTLENGTH,
+                                    IntPtr.Zero,
+                                    IntPtr.Zero,
+                                    NativeMethods.SMTO_ABORTIFHUNG,
+                                    400,
+                                    out lenRes);
+                                int existingLen = lenSent != IntPtr.Zero ? (int)Math.Max(0L, Math.Min(65536L, lenRes.ToInt64())) : 0;
+                                if (existingLen > 0)
+                                {
+                                    StringBuilder sbExisting = new StringBuilder(existingLen + 2);
+                                    IntPtr txtRes = IntPtr.Zero;
+                                    IntPtr txtSent = NativeMethods.SendMessageTimeoutBufferW(
+                                        ctrlHwnd,
+                                        NativeMethods.WM_GETTEXT,
+                                        new IntPtr(sbExisting.Capacity),
+                                        sbExisting,
+                                        NativeMethods.SMTO_ABORTIFHUNG,
+                                        600,
+                                        out txtRes);
+                                    if (txtSent != IntPtr.Zero) existing = sbExisting.ToString();
+                                }
+                            }
+                            if (Interlocked.CompareExchange(ref textCancelled, 0, 0) != 0) return;
                             IntPtr msgRes;
                             IntPtr sent = NativeMethods.SendMessageTimeoutStringW(
                                 ctrlHwnd,
@@ -2980,7 +3033,11 @@ namespace AntiClaudePrismWinCua
             mta.IsBackground = true;
             mta.SetApartmentState(ApartmentState.MTA);
             mta.Start();
-            mta.Join(2200);
+            if (!mta.Join(2800))
+            {
+                Interlocked.Exchange(ref textCancelled, 1);
+                return false;
+            }
 
             outX = localX;
             outY = localY;
@@ -3093,6 +3150,23 @@ namespace AntiClaudePrismWinCua
             }
 
             IntPtr targetRoot = GetRootOrSelf(hwnd);
+            if (clearFirst)
+            {
+                if (!IsTargetWindowStillForeground(hwnd, targetRoot))
+                {
+                    return ErrorResult("FOREGROUND_LOST_ABORTED", "检测到前台焦点已离开目标窗口，已中止清空原文本");
+                }
+                InputController.SendInputs(new NativeMethods.INPUT[]
+                {
+                    InputController.CreateKeyVkInput(NativeMethods.VK_LCONTROL, 0),
+                    InputController.CreateKeyVkInput(0x41, 0),
+                    InputController.CreateKeyVkInput(0x41, NativeMethods.KEYEVENTF_KEYUP),
+                    InputController.CreateKeyVkInput(NativeMethods.VK_LCONTROL, NativeMethods.KEYEVENTF_KEYUP),
+                    InputController.CreateKeyVkInput(0x08, 0),
+                    InputController.CreateKeyVkInput(0x08, NativeMethods.KEYEVENTF_KEYUP)
+                });
+                Thread.Sleep(25);
+            }
             string normalized = text.Replace("\r\n", "\n");
             int typedUnits = 0;
             for (int i = 0; i < normalized.Length; i++)
@@ -3506,12 +3580,14 @@ namespace AntiClaudePrismWinCua
             if (mouseMode != "physical" && !info.IsElectron && !string.IsNullOrEmpty(refId))
             {
                 bool uiaScrolled = false;
+                int scrollCancelled = 0;
                 Thread mta = new Thread((ThreadStart)delegate
                 {
                     try
                     {
                         string walkNote;
                         List<UiaMtaItem> items = WalkUiaTreeMta(hwnd, info.Rect, true, out walkNote);
+                        if (Interlocked.CompareExchange(ref scrollCancelled, 0, 0) != 0) return;
                         for (int i = 0; i < items.Count; i++)
                         {
                             if (!string.Equals(items[i].RefId, refId, StringComparison.OrdinalIgnoreCase) || items[i].LiveElement == null)
@@ -3524,6 +3600,7 @@ namespace AntiClaudePrismWinCua
                                 ScrollPattern sp = (ScrollPattern)pat;
                                 ScrollAmount vAmt = deltaY < 0 ? ScrollAmount.SmallIncrement : (deltaY > 0 ? ScrollAmount.SmallDecrement : ScrollAmount.NoAmount);
                                 ScrollAmount hAmt = deltaX > 0 ? ScrollAmount.SmallIncrement : (deltaX < 0 ? ScrollAmount.SmallDecrement : ScrollAmount.NoAmount);
+                                if (Interlocked.CompareExchange(ref scrollCancelled, 0, 0) != 0) return;
                                 sp.Scroll(
                                     sp.Current.HorizontallyScrollable ? hAmt : ScrollAmount.NoAmount,
                                     sp.Current.VerticallyScrollable ? vAmt : ScrollAmount.NoAmount);
@@ -3539,7 +3616,11 @@ namespace AntiClaudePrismWinCua
                 mta.IsBackground = true;
                 mta.SetApartmentState(ApartmentState.MTA);
                 mta.Start();
-                mta.Join(1800);
+                if (!mta.Join(2800))
+                {
+                    Interlocked.Exchange(ref scrollCancelled, 1);
+                    uiaScrolled = false;
+                }
                 if (uiaScrolled)
                 {
                     Dictionary<string, object> uiaRes = new Dictionary<string, object>();
@@ -3676,13 +3757,16 @@ namespace AntiClaudePrismWinCua
             int outY = 0;
             string errCode = null;
             string errMsg = null;
+            int selectCancelled = 0;
 
             Thread mta = new Thread((ThreadStart)delegate
             {
                 try
                 {
+                    if (Interlocked.CompareExchange(ref selectCancelled, 0, 0) != 0) return;
                     string walkNote;
                     List<UiaMtaItem> items = WalkUiaTreeMta(hwnd, info.Rect, true, out walkNote);
+                    if (Interlocked.CompareExchange(ref selectCancelled, 0, 0) != 0) return;
                     UiaMtaItem target = null;
                     for (int i = 0; i < items.Count; i++)
                     {
@@ -3819,6 +3903,7 @@ namespace AntiClaudePrismWinCua
                         }
                     }
 
+                    if (Interlocked.CompareExchange(ref selectCancelled, 0, 0) != 0) return;
                     if (!selected && target.LiveElement.TryGetCurrentPattern(ValuePattern.Pattern, out pat) && pat is ValuePattern)
                     {
                         ValuePattern vp = (ValuePattern)pat;
@@ -3842,7 +3927,11 @@ namespace AntiClaudePrismWinCua
             mta.IsBackground = true;
             mta.SetApartmentState(ApartmentState.MTA);
             mta.Start();
-            mta.Join(2400);
+            if (!mta.Join(2800))
+            {
+                Interlocked.Exchange(ref selectCancelled, 1);
+                return ErrorResult("SELECT_OPTION_TIMEOUT", "下拉选项操作超时，已中止防重复选择");
+            }
 
             if (!string.IsNullOrEmpty(errCode))
             {
@@ -3888,12 +3977,14 @@ namespace AntiClaudePrismWinCua
             Dictionary<string, object> matchedDict = null;
             string errNote = null;
 
+            int focusCancelled = 0;
             Thread mta = new Thread((ThreadStart)delegate
             {
                 try
                 {
                     string walkNote;
                     List<UiaMtaItem> items = WalkUiaTreeMta(hwnd, info.Rect, true, out walkNote);
+                    if (Interlocked.CompareExchange(ref focusCancelled, 0, 0) != 0) return;
                     for (int i = 0; i < items.Count; i++)
                     {
                         if (string.Equals(items[i].RefId, refId, StringComparison.OrdinalIgnoreCase))
@@ -3901,6 +3992,14 @@ namespace AntiClaudePrismWinCua
                             matchedDict = items[i].Dict;
                             if (items[i].LiveElement != null)
                             {
+                                bool isPwd = false;
+                                try { isPwd = items[i].LiveElement.Current.IsPassword; } catch { }
+                                if (isPwd)
+                                {
+                                    errNote = "目标控件为密码输入框，已拒绝自动聚焦";
+                                    return;
+                                }
+                                if (Interlocked.CompareExchange(ref focusCancelled, 0, 0) != 0) return;
                                 items[i].LiveElement.SetFocus();
                                 focused = true;
                             }
@@ -3916,7 +4015,11 @@ namespace AntiClaudePrismWinCua
             mta.IsBackground = true;
             mta.SetApartmentState(ApartmentState.MTA);
             mta.Start();
-            mta.Join(2000);
+            if (!mta.Join(2800))
+            {
+                Interlocked.Exchange(ref focusCancelled, 1);
+                focused = false;
+            }
 
             if (!focused)
             {
@@ -5340,11 +5443,30 @@ namespace AntiClaudePrismWinCua
             string fp = GetVaultFilePath();
             string json = JsonUtil.Serialize(cfg);
             byte[] plain = Encoding.UTF8.GetBytes(json);
-            byte[] enc = ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
-            string tmp = fp + ".tmp-" + Process.GetCurrentProcess().Id.ToString();
-            File.WriteAllBytes(tmp, enc);
-            if (File.Exists(fp)) File.Delete(fp);
-            File.Move(tmp, fp);
+            byte[] enc;
+            try
+            {
+                enc = ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser);
+            }
+            finally
+            {
+                Array.Clear(plain, 0, plain.Length);
+            }
+            string tmp = fp + ".tmp-" + Process.GetCurrentProcess().Id.ToString() + "-" + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllBytes(tmp, enc);
+                if (!NativeMethods.MoveFileExW(tmp, fp, NativeMethods.MOVEFILE_REPLACE_EXISTING | NativeMethods.MOVEFILE_WRITE_THROUGH))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    throw new IOException("原子替换 DPAPI 金库文件失败 (Win32 error " + err + ")");
+                }
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
         }
 
         public static void Clear()
@@ -5473,14 +5595,21 @@ namespace AntiClaudePrismWinCua
             btnClear.ForeColor = Color.FromArgb(185, 28, 28);
             btnClear.Click += delegate
             {
-                VaultDpapiStore.Clear();
-                Dictionary<string, object> r = new Dictionary<string, object>();
-                r["ok"] = true;
-                r["cleared"] = true;
-                r["configured"] = false;
-                ResultPayload = r;
-                DialogResult = DialogResult.OK;
-                Close();
+                try
+                {
+                    VaultDpapiStore.Clear();
+                    Dictionary<string, object> r = new Dictionary<string, object>();
+                    r["ok"] = true;
+                    r["cleared"] = true;
+                    r["configured"] = false;
+                    ResultPayload = r;
+                    DialogResult = DialogResult.OK;
+                    Close();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "清除金库失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
             };
             Controls.Add(btnClear);
 
@@ -5531,7 +5660,15 @@ namespace AntiClaudePrismWinCua
                 cfg["allowedOrigins"] = txtAllow.Text.Trim();
                 cfg["deviceIdentifier"] = devId;
                 cfg["updatedAt"] = DateTime.UtcNow.ToString("o");
-                VaultDpapiStore.SaveRawDict(cfg);
+                try
+                {
+                    VaultDpapiStore.SaveRawDict(cfg);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "保存加密金库失败：" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
 
                 Dictionary<string, object> r = new Dictionary<string, object>();
                 r["ok"] = true;

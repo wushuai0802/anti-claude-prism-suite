@@ -605,20 +605,31 @@ function writeJsonAtomic0600(targetPath, dataObj) {
 
     assertPathNotSymlink(targetPath, '配置文件');
 
-    try {
-      fs.renameSync(tmpPath, targetPath);
-    } catch (renameErr) {
-      if (
-        process.platform === 'win32' &&
-        (renameErr?.code === 'EPERM' || renameErr?.code === 'EACCES' || renameErr?.code === 'EEXIST')
-      ) {
+    let renamed = false;
+    let lastRenameErr = null;
+    const maxAttempts = process.platform === 'win32' ? 6 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
         assertPathNotSymlink(targetPath, '配置文件');
-        fs.rmSync(targetPath, { force: true });
         fs.renameSync(tmpPath, targetPath);
-      } else {
+        renamed = true;
+        break;
+      } catch (renameErr) {
+        lastRenameErr = renameErr;
+        if (
+          process.platform === 'win32' &&
+          attempt + 1 < maxAttempts &&
+          (renameErr?.code === 'EPERM' || renameErr?.code === 'EACCES' || renameErr?.code === 'EBUSY')
+        ) {
+          // Bounded sync backoff without deleting targetPath so existing config is never lost on AV/reader lock
+          const waitUntil = Date.now() + 15 * (attempt + 1);
+          while (Date.now() < waitUntil) { /* brief backoff */ }
+          continue;
+        }
         throw renameErr;
       }
     }
+    if (!renamed && lastRenameErr) throw lastRenameErr;
 
     try {
       fs.chmodSync(targetPath, 0o600);

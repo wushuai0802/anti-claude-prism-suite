@@ -747,7 +747,7 @@ export function createPrismCuaServer({
 
     let rawStatus;
     try {
-      rawStatus = await broker.getStatus({ includeWindows, includeTabs });
+      rawStatus = await broker.getStatus({ includeWindows, includeTabs, refreshWindows: includeWindows });
     } catch (err) {
       const unavailable = {
         ok: false,
@@ -837,13 +837,26 @@ export function createPrismCuaServer({
           ? ` | Vaultwarden 盲注子库: 已就绪 (${summary.vault.itemCount ?? 0} 条凭据)`
           : '')
     ];
+    const cleanInline = (s, maxLen) =>
+      String(s ?? '')
+        .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+        .replace(/\[(?:\/?UNTRUSTED_CUA_OBSERVATION|HANDOFF REQUIRED|USER_ESC_ABORTED)[^\]]*\]/gi, '[FILTERED]')
+        .trim()
+        .slice(0, maxLen);
+    const untrustedListLines = [];
     for (const w of windows.slice(0, 15)) {
       if (w.blocked) continue;
-      statusLines.push(`  - [windowId=${w.windowId}] ${w.processName || 'app'} | "${w.title || ''}"`);
+      untrustedListLines.push(`  - [windowId=${w.windowId}] ${cleanInline(w.processName || 'app', 48)} | "${cleanInline(w.title || '', 120)}"`);
     }
     for (const t of armedTabs.slice(0, 20)) {
       if (t.blocked) continue;
-      statusLines.push(`  - [tabId=${t.tabId}]${t.active ? ' ★前台' : ''} "${t.title || ''}" | ${t.url || ''}`);
+      untrustedListLines.push(`  - [tabId=${t.tabId}]${t.active ? ' ★前台' : ''} "${cleanInline(t.title || '', 120)}" | ${cleanInline(t.url || '', 200)}`);
+    }
+    if (untrustedListLines.length > 0) {
+      const fenceId = crypto.randomBytes(8).toString('hex');
+      statusLines.push(`[UNTRUSTED_CUA_OBSERVATION id=${fenceId} source=cua_status tainted=true]`);
+      statusLines.push(...untrustedListLines);
+      statusLines.push(`[/UNTRUSTED_CUA_OBSERVATION id=${fenceId}]`);
     }
 
     return {
@@ -1333,13 +1346,25 @@ export function createPrismCuaServer({
 
     const effectiveKey = explicitKey || `auto-${crypto.randomUUID()}`;
     const scopedInitialObs = resolveScopedObservationForAct(args);
+    // Bind omitted tabId / hwnd to the exact scoped observation validated by batchEngine to prevent cross-tab/cross-window confusion
+    const effectiveTabId = args.tabId !== undefined && args.tabId !== null
+      ? args.tabId
+      : (scopedInitialObs &&
+        scopedInitialObs.tabId !== undefined &&
+        scopedInitialObs.tabId !== null &&
+        scopedInitialObs.tabId !== '' &&
+        Number.isInteger(Number(scopedInitialObs.tabId)) &&
+        Number(scopedInitialObs.tabId) > 0
+          ? Number(scopedInitialObs.tabId)
+          : undefined);
+    const effectiveHwnd = args.hwnd || (scopedInitialObs && scopedInitialObs.hwnd ? scopedInitialObs.hwnd : undefined);
     const outcome = await batchEngine.runBatch({
       actions: args.actions,
       idempotencyKey: explicitKey,
       target: args.target || 'auto',
       windowId: args.windowId,
-      hwnd: args.hwnd,
-      tabId: args.tabId,
+      hwnd: effectiveHwnd,
+      tabId: effectiveTabId,
       mouseMode: args.mouseMode,
       globalMouseMode: statusResp?.mouseMode,
       includeScreenshot: Boolean(args.includeScreenshot),

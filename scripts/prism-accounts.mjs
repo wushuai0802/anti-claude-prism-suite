@@ -62,12 +62,6 @@ export async function runAccountsCli(argv = process.argv.slice(2), deps = {}) {
     return { help: true, ok: true };
   }
 
-  const cmd = argv.find((a) => !a.startsWith('-')) || 'status';
-  const asJson = argv.includes('--json');
-  const stateDir = readFlagValue(argv, '--state-dir') || undefined;
-  const handoffMemory = deps.handoffMemory || createHandoffMemoryStore({ stateDir });
-  const manager = deps.manager || createAccountManager({ stateDir, handoffMemory });
-
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -78,6 +72,11 @@ export async function runAccountsCli(argv = process.argv.slice(2), deps = {}) {
     if (a.startsWith('-')) continue;
     positional.push(a);
   }
+  const cmd = positional[0] || 'status';
+  const asJson = argv.includes('--json');
+  const stateDir = readFlagValue(argv, '--state-dir') || undefined;
+  const handoffMemory = deps.handoffMemory || createHandoffMemoryStore({ stateDir });
+  const manager = deps.manager || createAccountManager({ stateDir, handoffMemory });
 
   let data;
   if (cmd === 'status') {

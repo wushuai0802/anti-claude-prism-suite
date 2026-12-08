@@ -234,12 +234,17 @@ function checkUrlBlockReason(rawUrl, rawTitle = '') {
     return `不支持的协议 (${u.protocol})，仅允许 http/https 网页`;
   }
 
-  if (dynamicBlockedOrigins.has(u.origin.toLowerCase())) {
+  const normOrigin = u.origin.toLowerCase().replace(/\.+(?=:|$)/, '');
+  if (dynamicBlockedOrigins.has(u.origin.toLowerCase()) || dynamicBlockedOrigins.has(normOrigin)) {
     return '自托管 Vaultwarden 密码库受硬隔离保护，禁止 AI 直接访问';
   }
 
-  const host = u.hostname.toLowerCase();
-  const fullPath = `${host}${u.pathname.toLowerCase()}`;
+  const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+  const safeDecodeSeg = (str) => String(str || '').replace(/%[0-9a-fA-F]{2}/g, (m) => {
+    try { return decodeURIComponent(m); } catch { return m; }
+  });
+  const normPath = safeDecodeSeg(u.pathname).replace(/\/{2,}/g, '/').toLowerCase();
+  const fullPath = `${host}${normPath}`;
   if (
     host === 'chromewebstore.google.com' ||
     fullPath.startsWith('chrome.google.com/webstore') ||
@@ -250,9 +255,9 @@ function checkUrlBlockReason(rawUrl, rawTitle = '') {
 
   if (
     host === 'passwords.google.com' ||
-    (host === 'myaccount.google.com' && /\/(?:security|signinoptions\/password)/i.test(u.pathname)) ||
+    (host === 'myaccount.google.com' && /\/(?:security|signinoptions\/password)/i.test(normPath)) ||
     /(?:^|\.)(?:1password\.com|bitwarden\.com|lastpass\.com|dashlane\.com)$/i.test(host) ||
-    /\/#\/(?:vault|locks)\b/i.test(s)
+    /\/#\/(?:vault|locks)\b/i.test(safeDecodeSeg(s))
   ) {
     return '密码库与账号核心凭据页面受硬拦截保护，禁止授权操控';
   }
@@ -522,6 +527,7 @@ function ensureNativeConnected() {
     });
 
     void sendSyncArmedTabs();
+    postNativeSafe({ type: 'get_status', extensionId: chrome.runtime.id, ts: Date.now() });
     return true;
   } catch (err) {
     lastNativeError = String(err?.message || err);
@@ -1157,11 +1163,13 @@ async function probeNativeHostTransient() {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  mutedTabIds.delete(tabId);
   activeActCountByTab.delete(tabId);
   preActBadgeByTab.delete(tabId);
   ensureHydrated()
-    .then(() => {
+    .then(async () => {
+      if (mutedTabIds.delete(tabId)) {
+        await persistLocalPrefs();
+      }
       if (armedTabs.has(tabId)) {
         return disarmSingleTab(tabId, { reason: 'tab_removed' });
       }
@@ -1275,9 +1283,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, code: 'TAB_NOT_ARMED', error: '来源标签页未处于受控授权态' });
         return;
       }
-      currentBrokerLeaseEpoch += 1;
       ensureNativeConnected();
-      postNativeSafe({
+      const sent = postNativeSafe({
         type: 'emergency_stop',
         action: 'emergency_stop',
         code: 'USER_ESC_ABORTED',
@@ -1287,6 +1294,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         version: '1.3.2',
         ts: Date.now()
       });
+      if (sent) {
+        currentBrokerLeaseEpoch += 1;
+      }
       sendResponse({ ok: true, emergencyStopped: true });
       return;
     }

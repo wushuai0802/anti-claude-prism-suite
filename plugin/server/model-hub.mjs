@@ -24,7 +24,7 @@ import { performance } from 'node:perf_hooks';
 import { TIER_DEFINITIONS, VALID_TIERS } from './prism-profile.mjs';
 import { redactSensitiveText } from './redact-shared.mjs';
 
-export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 30_000;
+export const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 60_000;
 export const DEFAULT_IDLE_CHUNK_TIMEOUT_MS = 60_000;
 export const DEFAULT_TOTAL_TIMEOUT_MS = 600_000;
 export const MAX_SEARCH_RESPONSE_BYTES = 256 * 1024;
@@ -1659,8 +1659,7 @@ export function createModelHub({
         idleChunkTimeoutMs,
         totalTimeoutMs: remainingTotalMs,
         abortController: requestController,
-        signal,
-        onFirstByte: markFirstToken
+        signal
       })) {
         const rawData = String(sseEvent.data ?? '').trim();
         if (!rawData) continue;
@@ -2228,6 +2227,13 @@ export function createModelHub({
       throw Object.assign(new Error(`未找到网关 "${cleanProvId}"`), { code: 'PROVIDER_NOT_FOUND' });
     }
     const auth = profileManager.resolveProviderAuth(provider.id);
+    if (provider.enabled === false || !auth.enabled) {
+      throw createUpstreamError(`网关已停用 (${provider.id})`, {
+        code: 'PROVIDER_DISABLED',
+        status: 400,
+        retriable: false
+      });
+    }
     if (!auth.hasApiKey && !auth.allowKeyless) {
       return {
         ok: false,
@@ -2238,6 +2244,27 @@ export function createModelHub({
           : '网关尚未绑定 API Key 凭据，请先编辑网关配置环境变量名或凭据库密钥',
         models: []
       };
+    }
+    if (auth.hasApiKey) {
+      const parsedBase = new URL(provider.baseUrl);
+      if (parsedBase.protocol === 'http:') {
+        const bareH = parsedBase.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+        const ipFam = net.isIP(bareH);
+        const isLocalOrLanHost =
+          bareH === 'localhost' ||
+          bareH.endsWith('.local') ||
+          bareH.endsWith('.lan') ||
+          bareH.endsWith('.internal') ||
+          bareH.endsWith('.ts.net') ||
+          !bareH.includes('.') ||
+          (ipFam !== 0 && !isPublicRoutableIp(bareH));
+        if (!isLocalOrLanHost) {
+          throw createUpstreamError(
+            `安全拦截：禁止通过明文 http:// 向公网网关 (${bareH}) 发送 API Key，请改用 https://`,
+            { code: 'CLEARTEXT_HTTP_CREDENTIAL_BLOCKED', status: 400, retriable: false }
+          );
+        }
+      }
     }
 
     const candidates = [buildModelsDiscoveryUrl(provider.baseUrl, provider.protocol)];
@@ -2251,7 +2278,7 @@ export function createModelHub({
     const headers = { Accept: 'application/json' };
     if (auth.hasApiKey) {
       if (provider.protocol === 'anthropic-messages') {
-        headers['x-api-key'] = auth.apiKey;
+        headers['x-api-key'] = String(auth.apiKey || '').replace(/^Bearer\s+/i, '');
         headers['anthropic-version'] = '2023-06-01';
       } else {
         headers.Authorization = `Bearer ${auth.apiKey}`;

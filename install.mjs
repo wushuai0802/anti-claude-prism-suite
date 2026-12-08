@@ -45,10 +45,10 @@ function acquireInstallLock(stateDir) {
   if (activeInProcessStateLocks.has(resolvedState)) {
     return { release() {} };
   }
+  assertSafeDirectory(resolvedState, path.dirname(resolvedState));
   const lockPath = path.join(resolvedState, '.install.lock');
   let owned = false;
   try {
-    assertSafeDirectory(resolvedState, path.dirname(resolvedState));
     fs.mkdirSync(resolvedState, { recursive: true, mode: 0o700 });
     const tryCreate = () => {
       const fd = fs.openSync(
@@ -292,22 +292,41 @@ function writeTextInPlace(destPath, content, anchorDir = '') {
   try {
     fs.writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
     createdTmp = true;
-    try {
-      fs.renameSync(tmpPath, destPath);
-      createdTmp = false;
-    } catch (renameErr) {
-      if (renameErr?.code === 'EXDEV') {
-        const curDest = fs.lstatSync(destPath, { throwIfNoEntry: false });
-        if (curDest && (curDest.isSymbolicLink() || curDest.isDirectory())) {
-          throw new Error(`Refusing to overwrite symlink or directory with file: ${destPath}`);
-        }
-        fs.copyFileSync(tmpPath, destPath);
-        try { fs.rmSync(tmpPath, { force: true }); } catch {}
+    let moved = false;
+    let lastRenameErr = null;
+    const maxAttempts = process.platform === 'win32' ? 6 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        fs.renameSync(tmpPath, destPath);
         createdTmp = false;
-      } else {
+        moved = true;
+        break;
+      } catch (renameErr) {
+        lastRenameErr = renameErr;
+        if (renameErr?.code === 'EXDEV') {
+          const curDest = fs.lstatSync(destPath, { throwIfNoEntry: false });
+          if (curDest && (curDest.isSymbolicLink() || curDest.isDirectory())) {
+            throw new Error(`Refusing to overwrite symlink or directory with file: ${destPath}`);
+          }
+          fs.copyFileSync(tmpPath, destPath);
+          try { fs.rmSync(tmpPath, { force: true }); } catch {}
+          createdTmp = false;
+          moved = true;
+          break;
+        }
+        if (
+          process.platform === 'win32' &&
+          attempt + 1 < maxAttempts &&
+          (renameErr?.code === 'EPERM' || renameErr?.code === 'EACCES' || renameErr?.code === 'EBUSY')
+        ) {
+          const waitUntil = Date.now() + 20 * (attempt + 1);
+          while (Date.now() < waitUntil) { /* brief backoff for AV/reader lock */ }
+          continue;
+        }
         throw renameErr;
       }
     }
+    if (!moved && lastRenameErr) throw lastRenameErr;
   } catch (err) {
     if (createdTmp) {
       try { fs.rmSync(tmpPath, { force: true }); } catch {}
@@ -831,9 +850,10 @@ function tryCompileWinCuaBinaryOnWindows({ suiteDir, runtimeDir } = {}) {
   const csPath = path.join(__dirname, 'native', 'win-cua', 'PrismWinCua.cs');
   const icoPath = path.join(__dirname, 'installer', 'win', 'prism-suite.ico');
   if (!fs.existsSync(csPath)) return false;
+  const winRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows';
   const cscCandidates = [
-    'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
-    'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe'
+    path.join(winRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(winRoot, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
   ];
   const cscExe = cscCandidates.find((p) => fs.existsSync(p));
   if (!cscExe) return false;

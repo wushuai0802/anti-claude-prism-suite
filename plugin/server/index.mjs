@@ -174,7 +174,7 @@ export function resolveHomeAndBrain() {
 export function isPathInside(childPath, parentPath) {
   if (!childPath || !parentPath) return false;
   const rel = path.relative(path.resolve(parentPath), path.resolve(childPath));
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 export function hasSensitiveSegment(targetPath) {
@@ -220,12 +220,12 @@ export function getFileKind(fileName, isDir) {
 function isUncPathString(rawPath) {
   if (typeof rawPath !== 'string') return false;
   const trimmed = rawPath.trim();
-  return trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+  return /^[\\/]{2}/.test(trimmed);
 }
 
 function isLocalWslUncHost(rawPath) {
   if (!isUncPathString(rawPath)) return false;
-  const m = rawPath.trim().match(/^(?:\\\\|\/\/)([^\\/]+)/);
+  const m = rawPath.trim().match(/^[\\/]{2}([^\\/]+)/);
   if (!m) return false;
   const host = m[1].toLowerCase();
   return host === 'wsl.localhost' || host === 'wsl$';
@@ -349,10 +349,10 @@ export async function validateLanUncPath(rawPath, { lookupFn } = {}) {
     return { ok: false, error: 'UNC 路径包含非法控制字符或 NUL 字节' };
   }
   const trimmed = rawPath.trim();
-  if (/^(?:\\\\|\/\/)[?.](?:\\|\/|$)/.test(trimmed)) {
+  if (/^[\\/]{2}[?.](?:[\\/]|$)/.test(trimmed)) {
     return { ok: false, error: '已拒绝设备/扩展前缀路径 (\\\\?\\ 或 \\\\.\\)' };
   }
-  const m = trimmed.match(/^(?:\\\\|\/\/)([^\\/]+)(?:[\\/](.*))?$/);
+  const m = trimmed.match(/^[\\/]{2}([^\\/]+)(?:[\\/](.*))?$/);
   if (!m) {
     return { ok: false, error: '不是有效的 UNC 网络路径' };
   }
@@ -1681,7 +1681,7 @@ export function createPrismFilesServer({
   async function guardUncAccessIfNeeded(rawPath) {
     if (!isUncPathString(rawPath)) return { ok: true, isUnc: false };
     const trimmed = String(rawPath).trim();
-    if (/^(?:\\\\|\/\/)[?.](?:\\|\/|$)/.test(trimmed)) {
+    if (/^[\\/]{2}[?.](?:[\\/]|$)/.test(trimmed)) {
       return { ok: false, isUnc: true, error: '已拒绝设备/扩展前缀路径 (\\\\?\\ 或 \\\\.\\)' };
     }
     if (!isLocalWslUncHost(trimmed) && !loadState().allowLanSmb) {
@@ -1725,7 +1725,7 @@ export function createPrismFilesServer({
       return { ok: false, isUnc: true, error: 'UNC 路径包含非法控制字符或 NUL 字节' };
     }
     const trimmed = String(rawPath).trim();
-    if (/^(?:\\\\|\/\/)[?.](?:\\|\/|$)/.test(trimmed)) {
+    if (/^[\\/]{2}[?.](?:[\\/]|$)/.test(trimmed)) {
       return { ok: false, isUnc: true, error: '已拒绝设备/扩展前缀路径 (\\\\?\\ 或 \\\\.\\)' };
     }
     if (trimmed.includes('@')) {
@@ -1734,7 +1734,7 @@ export function createPrismFilesServer({
     if (trimmed.includes(':')) {
       return { ok: false, isUnc: true, error: 'UNC 路径禁止包含端口或冒号 (:)' };
     }
-    const m = trimmed.match(/^(?:\\\\|\/\/)([^\\/]+)(?:[\\/](.*))?$/);
+    const m = trimmed.match(/^[\\/]{2}([^\\/]+)(?:[\\/](.*))?$/);
     if (!m) {
       return { ok: false, isUnc: true, error: '不是有效的 UNC 网络路径' };
     }
@@ -1812,13 +1812,20 @@ export function createPrismFilesServer({
     const resolved = syncUnc.isUnc && process.platform === 'win32'
       ? syncUnc.normalizedPath
       : path.resolve(absPath);
+    const safeFileUrl = (p) => {
+      try {
+        return pathToFileURL(p).href;
+      } catch {
+        return '';
+      }
+    };
     let st = null;
     try {
       st = fs.statSync(resolved);
     } catch {
       return {
         path: resolved,
-        uri: pathToFileURL(resolved).href,
+        uri: safeFileUrl(resolved),
         name: path.basename(resolved) || resolved,
         relPath: baseDir ? path.relative(baseDir, resolved) : resolved,
         isDir: false,
@@ -1833,7 +1840,7 @@ export function createPrismFilesServer({
     const name = path.basename(resolved) || resolved;
     return {
       path: resolved,
-      uri: pathToFileURL(resolved).href,
+      uri: safeFileUrl(resolved),
       name,
       relPath: baseDir ? (path.relative(baseDir, resolved) || name) : resolved,
       isDir,
@@ -2538,10 +2545,10 @@ export function createPrismFilesServer({
           if (hasWindowsBatchMeta(winBatchBin)) {
             return { ok: false, error: '启动参数包含 Windows 批处理元字符，已拒绝执行' };
           }
-          // In WSL interop, pass separate clean argv entries to cmd.exe to avoid double-quoted single-arg escaping issues
+          // In WSL interop, prefix with `call` so cmd.exe /c does not strip outer quotes when both batch bin and target path have spaces
           await spawnDetachedSafe(
             cmdBin,
-            ['/d', '/c', winBatchBin, ...spec.args],
+            ['/d', '/c', 'call', winBatchBin, ...spec.args],
             {
               cwd: spec.cwd || resolveSafeExecCwd({ isWsl: true, homeDir: home }),
               env: buildCleanGuiEnv(resolveWslInteropEnv(process.env, true))
@@ -2681,16 +2688,18 @@ export function createPrismFilesServer({
   }
 
   function readCuaSettings(ctx) {
-    const defaults = { schema: 1, mouseMode: 'courteous', toolsEnabled: true, autopilot: true };
+    const defaults = { schema: 1, mouseMode: 'courteous', toolsEnabled: true, hasExplicitToolsEnabled: false, autopilot: true };
     try {
       const settingsFile = resolveCuaSettingsFile(ctx);
       const st = fs.lstatSync(settingsFile, { throwIfNoEntry: false });
       if (!st || !st.isFile() || st.isSymbolicLink()) return defaults;
       const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      const hasExplicitToolsEnabled = typeof parsed?.toolsEnabled === 'boolean';
       return {
         schema: 1,
         mouseMode: parsed?.mouseMode === 'strict_virtual' ? 'strict_virtual' : 'courteous',
-        toolsEnabled: parsed?.toolsEnabled !== false,
+        toolsEnabled: hasExplicitToolsEnabled ? parsed.toolsEnabled : true,
+        hasExplicitToolsEnabled,
         autopilot: parsed?.autopilot !== false
       };
     } catch {
@@ -4579,7 +4588,8 @@ export function createPrismFilesServer({
               cwd: s.cwd,
               verified: s.summary,
               summary: s.summary,
-              nextAction: '按最新槽位进度继续'
+              nextAction: '按最新槽位进度继续',
+              tainted: Boolean(s.tainted)
             })
           }))
         : [];
@@ -4808,7 +4818,11 @@ export function createPrismFilesServer({
 
       if (!brokerRes.reachable) {
         const savedMouseMode = savedCuaSettings.mouseMode === 'strict_virtual' ? 'strict_virtual' : 'courteous';
-        if (ctx.pluginJsonDisabled || hostPluginEnabled === false || savedCuaSettings.toolsEnabled === false) {
+        const effectiveSleeping = hostPluginEnabled === false
+          || (savedCuaSettings.hasExplicitToolsEnabled
+            ? savedCuaSettings.toolsEnabled === false
+            : ctx.pluginJsonDisabled);
+        if (effectiveSleeping) {
           const sleepMsg = '电脑操控插件默认休眠中（零端口监听、零令牌落盘），开启上方开关后自动启动';
           const sleepingStatus = {
             ...baseMeta,
@@ -4998,15 +5012,33 @@ export function createPrismFilesServer({
       const ctx = resolveCuaBridgeContext();
       const nextSettings = writeCuaSettings(ctx, { toolsEnabled: wantEnabled });
       const hostPluginEnabled = await queryHostCuaPluginEnabled();
+
+      // Wait briefly for Windows daemon lifecycle controller (2s poll) to wake/stop CUA Broker
+      let brokerOnline = false;
+      if (wantEnabled && hostPluginEnabled !== false && !isExternalSandboxState) {
+        const deadline = Date.now() + 3600;
+        while (Date.now() < deadline) {
+          const probe = await callCuaBrokerAction('status', {}, { timeoutMs: 800 });
+          if (probe.reachable) {
+            brokerOnline = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 400));
+        }
+      }
+
       const out = {
         ok: true,
         toolsEnabled: nextSettings.toolsEnabled !== false,
         hostPluginEnabled,
+        brokerOnline,
         message: wantEnabled
           ? (hostPluginEnabled === false
               ? '已开启 CUA 工具暴露；注意宿主插件 prism-cua 当前仍处于关闭态，请在左侧栏「技能与自定义 → 插件」打开一次 prism-cua 即可生效'
-              : '已开启 AI 电脑操控工具（cua_status / cua_observe / cua_act），新对话或重载插件后模型即可按需调用')
-          : '已将 AI 电脑操控工具设为休眠隐藏（日常对话 0 工具 Token 占用）'
+              : (brokerOnline
+                  ? '已唤醒 Windows CUA 守护进程并开启 AI 电脑操控工具（cua_status / cua_observe / cua_act）'
+                  : '已开启 AI 电脑操控工具并发送唤醒信号；Windows 守护内核将在数秒内就绪，如未在线请稍候点击刷新'))
+          : '已将 AI 电脑操控工具设为休眠隐藏（日常对话 0 工具 Token 占用，Windows CUA 守护进程将自动休眠释放）'
       };
       return { content: [{ type: 'text', text: out.message }], structuredContent: out };
     }
@@ -5183,6 +5215,18 @@ export function createPrismFilesServer({
     }
 
     if (name === 'prism_codex_subagent') {
+      if (!codexSubagent.getConfig().enabled) {
+        const disabledRes = {
+          ok: false,
+          code: 'CODEX_SUBAGENT_DISABLED',
+          error: 'Codex 外部子代理默认关闭，请先在 Prism 工作台 → 监控统计中手动开启后调用'
+        };
+        return {
+          isError: true,
+          content: [{ type: 'text', text: disabledRes.error }],
+          structuredContent: disabledRes
+        };
+      }
       const act = String(args?.action || 'run').trim().toLowerCase();
       if (act === 'status') {
         const task = args?.taskId ? codexSubagent.getTask(args.taskId) : null;

@@ -5725,25 +5725,32 @@
 
       async function saveEditedFile() {
         const prev = appState.preview.data;
-        if (!appState.preview.editing || !prev?.path) return;
+        if (!appState.preview.editing || !prev?.path || appState.preview.saving) return false;
+        const savedPath = prev.path;
+        const submittedDraft = appState.preview.draft;
+        appState.preview.saving = true;
         try {
           const res = await callServerTool('save_file_content', {
-            path: prev.path,
-            content: appState.preview.draft,
+            path: savedPath,
+            content: submittedDraft,
             expectedMtimeMs: prev.mtimeMs,
             baseHash: prev.baseHash || ''
           });
+          if (appState.preview.data !== prev || appState.preview.data?.path !== savedPath) {
+            return Boolean(res && res.ok);
+          }
           if (res && res.ok) {
-            prev.text = appState.preview.draft;
+            prev.text = submittedDraft;
             prev.mtimeMs = res.mtimeMs;
             if (typeof res.baseHash === 'string') {
               prev.baseHash = res.baseHash;
             }
             prev.size = res.size;
             prev.sizeText = res.sizeText;
-            appState.preview.dirty = false;
+            // Preserve dirty flag if the user kept typing while the save RPC was in flight
+            appState.preview.dirty = appState.preview.draft !== submittedDraft;
             appState.preview.conflictMsg = '';
-            showToast(`已保存（${res.sizeText}）`);
+            showToast(appState.preview.dirty ? `已保存（${res.sizeText}，仍有未保存的新编辑）` : `已保存（${res.sizeText}）`);
             // Update entry size in current directory listing if present
             const entry = appState.browse.entries.find((e) => e.path === prev.path);
             if (entry) {
@@ -5753,16 +5760,17 @@
               renderBrowse();
             }
             const nextPath = appState.preview.pendingSwitchPath;
-            if (nextPath) {
+            if (nextPath && !appState.preview.dirty) {
               appState.preview.editing = false;
               appState.preview.pendingSwitchPath = '';
               await loadPreview(nextPath, { force: true });
             } else {
               renderPreviewDrawer();
             }
-            return true;
+            return !appState.preview.dirty;
           }
           if (res?.conflict) {
+            appState.preview.pendingSwitchPath = '';
             appState.preview.conflictMsg = res.error || '文件已在外部发生变更，请刷新后再保存';
             renderPreviewBanner();
             showToast(appState.preview.conflictMsg, true);
@@ -5773,6 +5781,8 @@
         } catch (err) {
           showToast(err?.message || '保存失败', true);
           return false;
+        } finally {
+          appState.preview.saving = false;
         }
       }
 
@@ -6424,6 +6434,17 @@
 
       function renderPreviewBanner() {
         const pv = appState.preview;
+        if (pv.conflictMsg) {
+          previewBanner.className = 'preview-banner is-danger';
+          previewBanner.hidden = false;
+          previewBanner.innerHTML =
+            `<span>${escapeHtml(pv.conflictMsg)}</span>` +
+            '<span class="banner-actions">' +
+              '<button type="button" class="mini-btn is-primary" data-banner-action="reload-file">重新加载文件</button>' +
+              '<button type="button" class="mini-btn" data-banner-action="dismiss-conflict">忽略</button>' +
+            '</span>';
+          return;
+        }
         if (pv.pendingSwitchPath) {
           previewBanner.className = 'preview-banner';
           previewBanner.hidden = false;
@@ -6433,17 +6454,6 @@
               '<button type="button" class="mini-btn is-primary" data-banner-action="save-switch">保存并切换</button>' +
               '<button type="button" class="mini-btn" data-banner-action="discard-switch">放弃修改</button>' +
               '<button type="button" class="mini-btn" data-banner-action="stay">留在当前</button>' +
-            '</span>';
-          return;
-        }
-        if (pv.conflictMsg) {
-          previewBanner.className = 'preview-banner is-danger';
-          previewBanner.hidden = false;
-          previewBanner.innerHTML =
-            `<span>${escapeHtml(pv.conflictMsg)}</span>` +
-            '<span class="banner-actions">' +
-              '<button type="button" class="mini-btn is-primary" data-banner-action="reload-file">重新加载文件</button>' +
-              '<button type="button" class="mini-btn" data-banner-action="dismiss-conflict">忽略</button>' +
             '</span>';
           return;
         }
@@ -9469,16 +9479,6 @@
       }
 
       if (tabGroupEl) {
-        tabGroupEl.addEventListener('wheel', (event) => {
-          const maxScroll = tabGroupEl.scrollWidth - tabGroupEl.clientWidth;
-          if (maxScroll <= 2) return;
-          if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
-            event.preventDefault();
-            tabGroupEl.scrollLeft += event.deltaY;
-            updateTabGroupOverflow();
-          }
-        }, { passive: false, signal });
-
         tabGroupEl.addEventListener('dragstart', (event) => {
           event.preventDefault();
         }, { signal });
@@ -10523,7 +10523,7 @@
           if (format === 'csv') {
             const hdr = `step,time,model,pure_tps,ttft_sec,in_tokens,cache_tokens,out_tokens,cache_hit_pct,cache_bust,currency,cost_${colMoneySuffix},cache_saved_${colMoneySuffix}`;
             const lines = rows.map((s) => `${s.stepNum},${safeCsvCell(s.timeLabel)},${safeCsvCell(s.modelShort)},${(s.pureTps || s.effectiveTps || 0).toFixed(1)},${(s.ttftSec || 0).toFixed(2)},${s.inTok},${s.cacheRead},${s.outTok},${s.cacheHitPct},${s.cacheBust ? 1 : 0},${curCode},${((s.costUsd || 0) * rateMul).toFixed(5)},${((s.cacheSavedUsd || 0) * rateMul).toFixed(5)}`);
-            return [hdr, ...lines].join('\\n');
+            return [hdr, ...lines].join('\n');
           }
           return [
             `# Prism 实时会话监控报表 — ${d.title}`,
@@ -10532,7 +10532,7 @@
             '| 步序 | 时间 | 模型 | 速度 (tok/s) | 首字 (s) | 缓存命中 | 等效费用 | 缓存已省 |',
             '| --- | --- | --- | --- | --- | --- | --- | --- |',
             ...rows.slice(0, 30).map((s) => `| #${s.stepNum} | ${s.timeLabel} | ${s.modelShort} | ${Math.round(s.pureTps || s.effectiveTps || 0)} | ${(s.ttftSec || 0).toFixed(2)} | ${s.cacheHitPct}%${s.cacheBust ? ` ⚡重置(-${s.cacheDropPct}%)` : ''} | ${fmtWbUsd(s.costUsd)} | ${fmtWbUsd(s.cacheSavedUsd)} |`)
-          ].join('\\n');
+          ].join('\n');
         }
         const ana = st.anaData;
         if (!ana?.ok) return '';
@@ -10542,12 +10542,12 @@
           : '';
         if (format === 'csv') {
           if (st.rankTab === 'workspaces') {
-            return [`workspace,share_pct,total_tokens,currency,cost_${colMoneySuffix},cache_saved_${colMoneySuffix},cache_hit_pct,avg_tps,sessions,calls`, ...(ana.byWorkspace || []).map((w) => `${safeCsvCell(w.workspaceName)},${w.sharePct},${w.totalTokens},${curCode},${((w.costUsd || 0) * rateMul).toFixed(4)},${((w.cacheSavedUsd || 0) * rateMul).toFixed(4)},${w.cacheHitPct},${w.avgTps},${w.sessions},${w.calls}`)].join('\\n');
+            return [`workspace,share_pct,total_tokens,currency,cost_${colMoneySuffix},cache_saved_${colMoneySuffix},cache_hit_pct,avg_tps,sessions,calls`, ...(ana.byWorkspace || []).map((w) => `${safeCsvCell(w.workspaceName)},${w.sharePct},${w.totalTokens},${curCode},${((w.costUsd || 0) * rateMul).toFixed(4)},${((w.cacheSavedUsd || 0) * rateMul).toFixed(4)},${w.cacheHitPct},${w.avgTps},${w.sessions},${w.calls}`)].join('\n');
           }
           if (st.rankTab === 'sessions') {
-            return [`cascade_id,title,workspace,total_tokens,currency,cost_${colMoneySuffix},cache_saved_${colMoneySuffix},cache_hit_pct,avg_tps,calls`, ...(ana.bySession || []).map((s) => `${safeCsvCell(s.cascadeId)},${safeCsvCell(s.title)},${safeCsvCell(s.workspaceName)},${s.totalTokens},${curCode},${((s.costUsd || 0) * rateMul).toFixed(4)},${((s.cacheSavedUsd || 0) * rateMul).toFixed(4)},${s.cacheHitPct},${s.avgTps},${s.calls}`)].join('\\n');
+            return [`cascade_id,title,workspace,total_tokens,currency,cost_${colMoneySuffix},cache_saved_${colMoneySuffix},cache_hit_pct,avg_tps,calls`, ...(ana.bySession || []).map((s) => `${safeCsvCell(s.cascadeId)},${safeCsvCell(s.title)},${safeCsvCell(s.workspaceName)},${s.totalTokens},${curCode},${((s.costUsd || 0) * rateMul).toFixed(4)},${((s.cacheSavedUsd || 0) * rateMul).toFixed(4)},${s.cacheHitPct},${s.avgTps},${s.calls}`)].join('\n');
           }
-          return [`model,share_pct,total_tokens,input_tokens,cache_tokens,output_tokens,currency,cost_${colMoneySuffix},cache_saved_${colMoneySuffix},cache_hit_pct,avg_tps,avg_ttft_sec,calls`, ...(ana.byModel || []).map((m) => `${safeCsvCell(m.modelShort)},${m.sharePct},${m.totalTokens},${m.inputTokens},${m.cacheReadTokens},${m.outputTokens},${curCode},${((m.costUsd || 0) * rateMul).toFixed(4)},${((m.cacheSavedUsd || 0) * rateMul).toFixed(4)},${m.cacheHitPct},${m.avgTps},${m.avgTtftSec},${m.calls}`)].join('\\n');
+          return [`model,share_pct,total_tokens,input_tokens,cache_tokens,output_tokens,currency,cost_${colMoneySuffix},cache_saved_${colMoneySuffix},cache_hit_pct,avg_tps,avg_ttft_sec,calls`, ...(ana.byModel || []).map((m) => `${safeCsvCell(m.modelShort)},${m.sharePct},${m.totalTokens},${m.inputTokens},${m.cacheReadTokens},${m.outputTokens},${curCode},${((m.costUsd || 0) * rateMul).toFixed(4)},${((m.cacheSavedUsd || 0) * rateMul).toFixed(4)},${m.cacheHitPct},${m.avgTps},${m.avgTtftSec},${m.calls}`)].join('\n');
         }
         return [
           `# Prism 用量统计报表 (${ana.window})`,
@@ -10557,7 +10557,7 @@
           '| 模型 | 占比 | 总 Token | 等效费用 | 缓存已省 | 缓存命中 | 均速 | 调用 |',
           '| --- | --- | --- | --- | --- | --- | --- | --- |',
           ...(ana.byModel || []).map((m) => `| ${m.modelShort} | ${m.sharePct}% | ${fmtWbTok(m.totalTokens)} | ${fmtWbUsd(m.costUsd)} | ${fmtWbUsd(m.cacheSavedUsd)} | ${m.cacheHitPct}% | ${m.avgTps} tok/s | ${m.calls} |`)
-        ].join('\\n');
+        ].join('\n');
       }
 
       if (btnTelCurrency) {
@@ -10761,7 +10761,7 @@
         const cli = d.cli || {};
         const tasks = Array.isArray(d.tasks) ? d.tasks : [];
         const draft = cs.draft;
-        const effCwd = draft.cwd || appState.browse?.cwd || '';
+        const effCwd = draft.cwd || appState.browse?.dir || '';
         const effPerm = draft.permission || cfg.defaultPermission || 'workspace-write';
         const effWt = draft.worktree === null ? Boolean(cfg.defaultWorktree) : Boolean(draft.worktree);
         const effEph = draft.ephemeral === null ? Boolean(cfg.defaultEphemeral) : Boolean(draft.ephemeral);

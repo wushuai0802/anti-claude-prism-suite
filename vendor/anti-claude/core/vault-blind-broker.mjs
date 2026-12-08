@@ -133,6 +133,9 @@ export function decryptBitwardenEncBytes(encString, symKey64) {
     const iv = Buffer.from(parts[0], 'base64');
     const ct = Buffer.from(parts[1], 'base64');
     const mac = Buffer.from(parts[2], 'base64');
+    if (iv.length !== 16) {
+      throw Object.assign(new Error('Type-2 EncString IV 长度非法'), { code: 'INVALID_ENC_STRING' });
+    }
     const encKey = symKey64.subarray(0, 32);
     const macKey = symKey64.subarray(32, 64);
 
@@ -150,11 +153,20 @@ export function decryptBitwardenEncBytes(encString, symKey64) {
   }
 
   if (encType === ENC_TYPE_AES_CBC_256_B64) {
+    if (symKey64.length >= 64) {
+      throw Object.assign(
+        new Error('安全拦截：拒绝将具备 HMAC 能力的密钥降级为无认证 Type-0 密文 (AesCbc256_B64)'),
+        { code: 'UNAUTHENTICATED_ENC_TYPE_BLOCKED' }
+      );
+    }
     if (parts.length < 2) {
       throw Object.assign(new Error('Type-0 EncString 缺少密文段'), { code: 'INVALID_ENC_STRING' });
     }
     const iv = Buffer.from(parts[0], 'base64');
     const ct = Buffer.from(parts[1], 'base64');
+    if (iv.length !== 16) {
+      throw Object.assign(new Error('Type-0 EncString IV 长度非法'), { code: 'INVALID_ENC_STRING' });
+    }
     const encKey = symKey64.subarray(0, 32);
     const decipher = crypto.createDecipheriv('aes-256-cbc', encKey, iv);
     return Buffer.concat([decipher.update(ct), decipher.final()]);

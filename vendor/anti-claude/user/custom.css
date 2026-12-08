@@ -1335,10 +1335,29 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
   border-right: 1px solid rgba(255, 255, 255, 0.085) !important;
 }
 
-[data-testid="settings-sidebar"] > div.overflow-y-auto {
+[data-testid="settings-sidebar"] > div.overflow-y-auto:not(:has([data-testid="settings-search-input"])) {
   padding-top: 14px !important;
   padding-bottom: 12px !important;
   gap: 0 !important;
+}
+
+/* v2.39+ Settings Search bar sits flush at top of settings sidebar */
+[data-testid="settings-sidebar"] > div.overflow-y-auto:has([data-testid="settings-search-input"]) {
+  padding-top: 8px !important;
+  padding-bottom: 12px !important;
+  gap: 2px !important;
+}
+
+[data-testid="settings-sidebar"] [data-testid="settings-search-results"] {
+  padding: 2px 0 6px !important;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sidebar"] [data-testid="settings-search-results"] li[role="option"][aria-selected="true"] {
+  background-color: #E5E5E5 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) [data-testid="settings-sidebar"] [data-testid="settings-search-results"] li[role="option"][aria-selected="true"] {
+  background-color: rgba(255, 255, 255, 0.085) !important;
 }
 
 /* 分组小标题（设置 / 项目 / 未关联项目）：对齐 Claude #676767 12px Regular 与 22px 大段距 */
@@ -6980,13 +6999,35 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) [data-testid="settings-sid
   font-weight: 400 !important;
 }
 
-/* Only hide classified or JS-managed Stats headers/lists once JS confirms the native structure matches */
-[data-testid="settings-sidebar"][data-ag-stats-ready="1"] div.px-4.mt-2:not([data-ag-stats-subhdr="1"]):not([data-ag-stats-passthrough="1"]),
-[data-testid="settings-sidebar"][data-ag-stats-ready="1"] div.px-4.mt-2:not([data-ag-stats-passthrough="1"]) + div.flex.flex-col.gap-0\.5:not([data-ag-stats-list="1"]),
-[data-testid="settings-sidebar"] [data-ag-stats-hidden="1"],
-[data-testid="settings-sidebar"] > div.overflow-y-auto > div.px-4.mt-2[data-ag-stats-subhdr="1"][data-ag-stats-hidden="1"],
-[data-testid="settings-sidebar"] div.flex.flex-col.gap-0\.5[data-ag-stats-list="1"][data-ag-stats-hidden="1"] {
+/* Only hide classified or JS-managed Stats headers/lists once JS confirms the native structure matches (never during v2.39+ Settings Search) */
+[data-testid="settings-sidebar"][data-ag-stats-ready="1"]:not([data-ag-settings-searching="1"]) div.px-4.mt-2:not([data-ag-stats-subhdr="1"]):not([data-ag-stats-passthrough="1"]),
+[data-testid="settings-sidebar"][data-ag-stats-ready="1"]:not([data-ag-settings-searching="1"]) div.px-4.mt-2:not([data-ag-stats-passthrough="1"]) + div.flex.flex-col.gap-0\.5:not([data-ag-stats-list="1"]),
+[data-testid="settings-sidebar"]:not([data-ag-settings-searching="1"]) [data-ag-stats-hidden="1"],
+[data-testid="settings-sidebar"]:not([data-ag-settings-searching="1"]) > div.overflow-y-auto > div.px-4.mt-2[data-ag-stats-subhdr="1"][data-ag-stats-hidden="1"],
+[data-testid="settings-sidebar"]:not([data-ag-settings-searching="1"]) div.flex.flex-col.gap-0\.5[data-ag-stats-list="1"][data-ag-stats-hidden="1"] {
   display: none !important;
+}
+
+/* v2.39+ Personal Gemini API Key (BYOK) notice in Quota Popover & Overview Panel */
+.ag-qp-byok-note,
+.ag-ov-byok-note {
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 6px 8px;
+  border-radius: 7px;
+  margin-bottom: 6px;
+}
+
+html:not([data-ag-theme-mode="dark"]) body:not(.dark) :is(.ag-qp-byok-note, .ag-ov-byok-note) {
+  background: rgba(47, 117, 195, 0.08);
+  color: #1D4F8A;
+  border: 1px solid rgba(47, 117, 195, 0.18);
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark) :is(.ag-qp-byok-note, .ag-ov-byok-note) {
+  background: rgba(47, 113, 227, 0.14);
+  color: #93C5FD;
+  border: 1px solid rgba(96, 165, 250, 0.24);
 }
 
 /* ============================================================================

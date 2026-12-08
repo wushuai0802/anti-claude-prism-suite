@@ -209,18 +209,21 @@ export function mapAgmAccountToQuota(remoteAcc, nowMs = Date.now()) {
   const families = {};
   const recordPool = (famKey, pctRaw, resetRaw, windowHint = '') => {
     if (!famKey) return;
+    if (pctRaw === undefined || pctRaw === null || typeof pctRaw === 'boolean' || (typeof pctRaw === 'string' && pctRaw.trim() === '')) return;
     const pctNum = Number(pctRaw);
     if (!Number.isFinite(pctNum)) return;
-    const pct = Math.max(0, Math.min(100, Math.round(pctNum * 10) / 10));
+    const rawPct = Math.max(0, Math.min(100, Math.round(pctNum * 10) / 10));
     const resetMs = typeof resetRaw === 'string' && resetRaw.trim() ? Date.parse(resetRaw.trim()) : NaN;
-    const resetIso = Number.isFinite(resetMs) ? new Date(resetMs).toISOString() : '';
+    const isExpired = Number.isFinite(resetMs) && resetMs <= nowMs;
+    const pct = isExpired ? 100 : rawPct;
+    const resetIso = Number.isFinite(resetMs) && !isExpired ? new Date(resetMs).toISOString() : '';
     const winLow = String(windowHint || '').trim().toLowerCase();
     let is7d = false;
     if (/(7d|week|weekly|168h)/.test(winLow)) {
       is7d = true;
     } else if (/(5h|short|session|hour)/.test(winLow)) {
       is7d = false;
-    } else if (Number.isFinite(resetMs)) {
+    } else if (Number.isFinite(resetMs) && !isExpired) {
       is7d = (resetMs - nowMs) > 6 * 3600000;
     }
 
@@ -250,6 +253,7 @@ export function mapAgmAccountToQuota(remoteAcc, nowMs = Date.now()) {
       if (!famKey || !Array.isArray(grp.buckets)) continue;
       for (const b of grp.buckets) {
         if (!b || typeof b !== 'object') continue;
+        if (b.remaining_fraction === undefined || b.remaining_fraction === null || typeof b.remaining_fraction === 'boolean' || (typeof b.remaining_fraction === 'string' && b.remaining_fraction.trim() === '')) continue;
         const frac = Number(b.remaining_fraction);
         if (!Number.isFinite(frac)) continue;
         const pct = frac <= 1 ? frac * 100 : frac;
@@ -263,7 +267,9 @@ export function mapAgmAccountToQuota(remoteAcc, nowMs = Date.now()) {
       if (!m || typeof m !== 'object') continue;
       const famKey = classifyAgmModelFamily(m.name || m.model || '');
       if (!famKey) continue;
-      const rawPct = m.percentage !== undefined ? m.percentage : (m.remaining_fraction !== undefined ? Number(m.remaining_fraction) * 100 : NaN);
+      const hasPct = m.percentage !== undefined && m.percentage !== null && typeof m.percentage !== 'boolean' && !(typeof m.percentage === 'string' && m.percentage.trim() === '');
+      const hasFrac = m.remaining_fraction !== undefined && m.remaining_fraction !== null && typeof m.remaining_fraction !== 'boolean' && !(typeof m.remaining_fraction === 'string' && m.remaining_fraction.trim() === '');
+      const rawPct = hasPct ? m.percentage : (hasFrac ? Number(m.remaining_fraction) * 100 : NaN);
       recordPool(famKey, rawPct, m.reset_time || '', m.window || '');
     }
   }
@@ -752,6 +758,7 @@ function parseAntiClaudeQuotaSnapshotObject(obj) {
     let g7Reset = '';
     for (const b of g.buckets) {
       if (!b || typeof b !== 'object') continue;
+      if (b.remainingFraction === undefined || b.remainingFraction === null || typeof b.remainingFraction === 'boolean' || (typeof b.remainingFraction === 'string' && b.remainingFraction.trim() === '')) continue;
       const frac = Number(b.remainingFraction);
       if (!Number.isFinite(frac)) continue;
       const rawPct = Math.max(0, Math.min(100, Math.round(frac * 1000) / 10));
@@ -1443,7 +1450,7 @@ export function createAccountManager(options = {}) {
     let saved = null;
     if (fs.existsSync(uiPrefsFile)) {
       try {
-        const parsed = sanitizePrismUiPrefs(JSON.parse(fs.readFileSync(uiPrefsFile, 'utf8')));
+        const parsed = sanitizePrismUiPrefs(JSON.parse(fs.readFileSync(uiPrefsFile, 'utf8').replace(/^\uFEFF/, '')));
         if (parsed) {
           const explicit = parsed._tsOrigin === 'explicit' && parsed._ts > 0;
           const mtimeMs = Number.isFinite(parsed._legacyMtime)
@@ -1536,8 +1543,17 @@ export function createAccountManager(options = {}) {
         vault.invalidateCache();
       }
       lastAccountsMtimeMs = mtimeMs;
-      const parsed = JSON.parse(fs.readFileSync(accountsFile, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(accountsFile, 'utf8').replace(/^\uFEFF/, ''));
       if (!parsed || typeof parsed !== 'object') return base;
+      let safeExternalQuotaSource = defaultExternalQuotaSource();
+      try {
+        safeExternalQuotaSource = normalizeExternalQuotaSource(parsed.externalQuotaSource);
+      } catch (extErr) {
+        safeExternalQuotaSource = {
+          ...defaultExternalQuotaSource(),
+          lastError: `外部额度源配置异常已自动停用: ${String(extErr?.message || extErr).slice(0, 160)}`
+        };
+      }
       const merged = {
         ...base,
         enabled: Boolean(parsed.enabled),
@@ -1545,7 +1561,7 @@ export function createAccountManager(options = {}) {
         primaryHysteresisPct: clampInt(parsed.primaryHysteresisPct, 5, 50, 20),
         autoRelaunchAfterSwitch: parsed.autoRelaunchAfterSwitch === undefined ? true : Boolean(parsed.autoRelaunchAfterSwitch),
         autoSwitch: normalizeAutoSwitchPolicy(parsed.autoSwitch),
-        externalQuotaSource: normalizeExternalQuotaSource(parsed.externalQuotaSource),
+        externalQuotaSource: safeExternalQuotaSource,
         activeAccountId: typeof parsed.activeAccountId === 'string' ? parsed.activeAccountId : '',
         accounts: Array.isArray(parsed.accounts) ? parsed.accounts.filter((a) => a && typeof a.id === 'string') : [],
         pendingSwitch: parsed.pendingSwitch && typeof parsed.pendingSwitch === 'object' ? parsed.pendingSwitch : null,
@@ -1684,7 +1700,7 @@ export function createAccountManager(options = {}) {
     }
 
     let primaryRecovery = null;
-    if (primary && curId && primary.id !== curId && !isRemoteAccountBlocked(primary)) {
+    if (primary && curId && primary.id !== curId && !isRemoteAccountBlocked(primary) && primary.vaultHasBackup !== false) {
       const eff = computeEffectiveQuota(primary.lastQuota);
       const health = evaluateQuotaPoolHealth(eff, activeModel);
       const p7 = toFinitePctOrNull(eff?.effective7dPct);
@@ -1704,7 +1720,7 @@ export function createAccountManager(options = {}) {
     }
 
     const candidates = accounts
-      .filter((a) => a.id !== curId && !isRemoteAccountBlocked(a))
+      .filter((a) => a.id !== curId && !isRemoteAccountBlocked(a) && a.vaultHasBackup !== false)
       .map((a) => {
         const compatible = accountSupportsModel(a, activeModel);
         const eff = computeEffectiveQuota(a.lastQuota);
@@ -1814,6 +1830,10 @@ export function createAccountManager(options = {}) {
       };
     }
 
+    if (state.pendingSwitch && state.pendingSwitch.phase === 'active-swapped') {
+      return { ...baseOut, reasonCode: 'PENDING_RESTART', reason: '已有待重启生效的切号操作，暂不重复触发自动切号' };
+    }
+
     const effActiveId = currentId || state.activeAccountId || '';
     const activeAcc = effActiveId ? state.accounts.find((a) => a.id === effActiveId) || null : null;
     const activeEff = activeAcc ? computeEffectiveQuota(activeAcc.lastQuota, nowMs) : null;
@@ -1823,10 +1843,13 @@ export function createAccountManager(options = {}) {
       return Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n * 10) / 10)) : null;
     };
 
+    const activeHealth = activeEff ? evaluateQuotaPoolHealth(activeEff, activeModel) : null;
     const hint5h = toPct(quotaHints?.pct5h ?? quotaHints?.window5hPct);
     const hint7d = toPct(quotaHints?.pct7d ?? quotaHints?.window7dPct);
-    const pct5h = hint5h !== null ? hint5h : toPct(activeEff?.effective5hPct);
-    const pct7d = hint7d !== null ? hint7d : toPct(activeEff?.effective7dPct);
+    const pool5h = toPct(activeHealth?.min5hPct ?? activeEff?.effective5hPct);
+    const pool7d = toPct(activeHealth?.min7dPct ?? activeEff?.effective7dPct);
+    const pct5h = hint5h !== null ? hint5h : pool5h;
+    const pct7d = hint7d !== null ? hint7d : pool7d;
 
     let triggerWindow = '';
     let triggerPct = null;
@@ -1984,12 +2007,15 @@ export function createAccountManager(options = {}) {
       };
     });
 
+    const stateWithVault = vaultProbe.supported && accountsWithVault.some((a) => a.vaultHasBackup)
+      ? { ...state, accounts: accountsWithVault }
+      : state;
     const recommendation = pickRecommendedTarget({
       currentId: effectiveActiveId,
       reason: quotaHints?.reason || 'manual',
       activeModel,
       quotaSnapshot: quotaHints,
-      state
+      state: stateWithVault
     });
 
     const autoSwitch = normalizeAutoSwitchPolicy(state.autoSwitch);
@@ -1999,7 +2025,7 @@ export function createAccountManager(options = {}) {
       currentId: effectiveActiveId,
       activeModel,
       quotaHints,
-      state,
+      state: stateWithVault,
       recommendation
     });
 
@@ -2055,7 +2081,7 @@ export function createAccountManager(options = {}) {
   }
 
   function resolveExternalQuotaToken(cfg) {
-    if (externalQuotaSecretStore && typeof externalQuotaSecretStore.getSecret === 'function') {
+    if (cfg && cfg.hasVaultToken === true && externalQuotaSecretStore && typeof externalQuotaSecretStore.getSecret === 'function') {
       try {
         const stored = String(externalQuotaSecretStore.getSecret(EXTERNAL_QUOTA_VAULT_KEY) || '').trim();
         if (stored) return stored;
@@ -2245,50 +2271,56 @@ export function createAccountManager(options = {}) {
         if (remote.quota) {
           const incoming = classifyQuotaWindow(remote.quota, nowMs);
           const prev = acc.lastQuota && typeof acc.lastQuota === 'object' ? acc.lastQuota : {};
-          const prevR5Ms = Date.parse(prev.reset5hAt || '');
-          const prevR7Ms = Date.parse(prev.reset7dAt || '');
-          const prevR5Valid = Number.isFinite(prevR5Ms) && prevR5Ms > nowMs;
-          const prevR7Valid = Number.isFinite(prevR7Ms) && prevR7Ms > nowMs;
-          const prevEff = computeEffectiveQuota(prev, nowMs);
+          const incomingObsMs = Date.parse(incoming.observedAt || '');
+          const prevObsMs = Date.parse(prev.observedAt || prev.updatedAt || '');
+          const isStaleRemote = Number.isFinite(incomingObsMs) && Number.isFinite(prevObsMs) && incomingObsMs < prevObsMs;
+          if (!isStaleRemote) {
+            const prevR5Ms = Date.parse(prev.reset5hAt || '');
+            const prevR7Ms = Date.parse(prev.reset7dAt || '');
+            const prevR5Valid = Number.isFinite(prevR5Ms) && prevR5Ms > nowMs;
+            const prevR7Valid = Number.isFinite(prevR7Ms) && prevR7Ms > nowMs;
+            const prevEff = computeEffectiveQuota(prev, nowMs);
 
-          let mergedFamilies = incoming.families || undefined;
-          if (incoming.families && prev.families) {
-            mergedFamilies = { ...prev.families };
-            for (const [fKey, fVal] of Object.entries(incoming.families)) {
-              const prevFam = prev.families[fKey] || {};
-              const pR5Valid = Number.isFinite(Date.parse(prevFam.reset5hAt || '')) && Date.parse(prevFam.reset5hAt) > nowMs;
-              const pR7Valid = Number.isFinite(Date.parse(prevFam.reset7dAt || '')) && Date.parse(prevFam.reset7dAt) > nowMs;
-              mergedFamilies[fKey] = {
-                ...(pR5Valid && prevFam.pct5h !== undefined ? { pct5h: prevFam.pct5h, reset5hAt: prevFam.reset5hAt } : {}),
-                ...(pR7Valid && prevFam.pct7d !== undefined ? { pct7d: prevFam.pct7d, reset7dAt: prevFam.reset7dAt } : {}),
-                ...fVal
-              };
+            let mergedFamilies = incoming.families || undefined;
+            if (incoming.families && prev.families) {
+              mergedFamilies = { ...prev.families };
+              for (const [fKey, fVal] of Object.entries(incoming.families)) {
+                const prevFam = prev.families[fKey] || {};
+                const pR5Valid = Number.isFinite(Date.parse(prevFam.reset5hAt || '')) && Date.parse(prevFam.reset5hAt) > nowMs;
+                const pR7Valid = Number.isFinite(Date.parse(prevFam.reset7dAt || '')) && Date.parse(prevFam.reset7dAt) > nowMs;
+                mergedFamilies[fKey] = {
+                  ...(pR5Valid && prevFam.pct5h !== undefined ? { pct5h: prevFam.pct5h, reset5hAt: prevFam.reset5hAt } : {}),
+                  ...(pR7Valid && prevFam.pct7d !== undefined ? { pct7d: prevFam.pct7d, reset7dAt: prevFam.reset7dAt } : {}),
+                  ...fVal
+                };
+              }
+            } else if (!mergedFamilies && prev.families) {
+              mergedFamilies = prev.families;
             }
-          } else if (!mergedFamilies && prev.families) {
-            mergedFamilies = prev.families;
-          }
 
-          const mergedW5 = incoming.window5hPct !== null
-            ? incoming.window5hPct
-            : (prevEff && !prevEff.reset5hPassed ? (prev.window5hPct ?? null) : null);
-          const mergedW7 = incoming.window7dPct !== null
-            ? incoming.window7dPct
-            : (prevEff && !prevEff.reset7dPassed ? (prev.window7dPct ?? null) : null);
+            const mergedW5 = incoming.window5hPct !== null
+              ? incoming.window5hPct
+              : (prevEff && !prevEff.reset5hPassed ? (prev.window5hPct ?? null) : null);
+            const mergedW7 = incoming.window7dPct !== null
+              ? incoming.window7dPct
+              : (prevEff && !prevEff.reset7dPassed ? (prev.window7dPct ?? null) : null);
 
-          nextAcc.lastQuota = classifyQuotaWindow({
-            window5hPct: mergedW5,
-            window7dPct: mergedW7,
-            reset5hAt: incoming.reset5hAt || (prevR5Valid ? prev.reset5hAt : ''),
-            reset7dAt: incoming.reset7dAt || (prevR7Valid ? prev.reset7dAt : ''),
-            tierName: mergeSubscriptionTierName(incoming.tierName, prev.tierName, {
+            const stampMs = Number.isFinite(incomingObsMs) ? incomingObsMs : nowMs;
+            nextAcc.lastQuota = classifyQuotaWindow({
               window5hPct: mergedW5,
               window7dPct: mergedW7,
-              families: mergedFamilies
-            }),
-            families: mergedFamilies,
-            source: 'agm-readonly',
-            observedAt: incoming.observedAt
-          }, nowMs);
+              reset5hAt: incoming.reset5hAt || (prevR5Valid ? prev.reset5hAt : ''),
+              reset7dAt: incoming.reset7dAt || (prevR7Valid ? prev.reset7dAt : ''),
+              tierName: mergeSubscriptionTierName(incoming.tierName, prev.tierName, {
+                window5hPct: mergedW5,
+                window7dPct: mergedW7,
+                families: mergedFamilies
+              }),
+              families: mergedFamilies,
+              source: 'agm-readonly',
+              observedAt: incoming.observedAt
+            }, stampMs);
+          }
         }
         freshState.accounts[i] = nextAcc;
         updatedIds.push(acc.id);
@@ -2482,7 +2514,8 @@ export function createAccountManager(options = {}) {
     if (!target && expectedEmail) {
       target = state.accounts.find((a) => a.email === expectedEmail) || null;
     }
-    if (!target && state.activeAccountId) {
+    // Only fall back to state.activeAccountId when live vault email could not be determined (never attribute an uncaptured login to a different account)
+    if (!target && !activeEmail && state.activeAccountId) {
       target = state.accounts.find((a) => a.id === state.activeAccountId) || null;
     }
     if (!target) {
@@ -2746,10 +2779,12 @@ export function createAccountManager(options = {}) {
 
       let swapRes;
       const effectiveBackupId = backupOwner ? backupOwner.id : (autoCapturePlan ? autoCapturePlan.id : '');
+      const effectiveBackupEmail = backupOwner ? backupOwner.email : (autoCapturePlan ? autoCapturePlan.email : '');
       try {
         swapRes = vault.swapActiveFromSaved(cleanTargetId, {
           expectedTargetEmail: target.email,
-          backupCurrentToId: effectiveBackupId
+          backupCurrentToId: effectiveBackupId,
+          expectedBackupEmail: effectiveBackupEmail
         });
       } catch (err) {
         if (autoCapturePlan) {

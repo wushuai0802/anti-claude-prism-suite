@@ -124,7 +124,9 @@ namespace AntiClaudePrismSuiteInstaller
             "accounts-registry.json",
             "files-state.json",
             "self-update-state.json",
-            "cua-tools-state.json"
+            "cua-tools-state.json",
+            "cua-settings.json",
+            "cua-vault.dpapi"
         };
 
         private const string PrismManagedMarkerFileName = ".prism-managed";
@@ -983,17 +985,21 @@ namespace AntiClaudePrismSuiteInstaller
             {
                 candidates.Add(Path.Combine(pf, Path.Combine("Antigravity", "Antigravity.exe")));
             }
+            bool elevated = IsProcessRunningElevated();
             if (!string.IsNullOrEmpty(pf86))
             {
                 candidates.Add(Path.Combine(pf86, Path.Combine("Antigravity", "Antigravity.exe")));
             }
-            candidates.Add(@"D:\Program Files\Antigravity\Antigravity.exe");
+            if (!elevated)
+            {
+                candidates.Add(@"D:\Program Files\Antigravity\Antigravity.exe");
+            }
 
             for (int i = 0; i < candidates.Count; i++)
             {
                 try
                 {
-                    if (!string.IsNullOrEmpty(candidates[i]) && File.Exists(candidates[i]))
+                    if (!string.IsNullOrEmpty(candidates[i]) && File.Exists(candidates[i]) && IsTrustedExecutableLocation(candidates[i], elevated))
                     {
                         return Path.GetFullPath(candidates[i]);
                     }
@@ -1001,7 +1007,6 @@ namespace AntiClaudePrismSuiteInstaller
                 catch { }
             }
 
-            bool elevated = IsProcessRunningElevated();
             // Probe running Antigravity process if open
             try
             {
@@ -1215,8 +1220,16 @@ namespace AntiClaudePrismSuiteInstaller
                             string args = sbArgs.ToString();
                             if (!Regex.IsMatch(args, @"(?:^|\s)--remote-debugging-port=0(?=\s|$)", RegexOptions.IgnoreCase)) continue;
 
-                            string nextArgs = Regex.Replace(args, @"(?:^|\s+)--remote-debugging-port=0(?=\s|$)", " ", RegexOptions.IgnoreCase);
-                            nextArgs = Regex.Replace(nextArgs, @"\s+", " ").Trim();
+                            string nextArgs = Regex.Replace(
+                                args,
+                                "\"[^\"]*\"|((?:^|\\s+)--remote-debugging-port=0(?=\\s|$))",
+                                delegate(Match m)
+                                {
+                                    if (!m.Groups[1].Success) return m.Value;
+                                    return (m.Value.StartsWith(" ") || m.Value.StartsWith("\t")) ? " " : "";
+                                },
+                                RegexOptions.IgnoreCase
+                            ).Trim();
                             link.SetArguments(nextArgs);
                             persist.Save(links[k], true);
                             updated++;
@@ -1653,7 +1666,7 @@ namespace AntiClaudePrismSuiteInstaller
                 }
             }
 
-            log(string.Format("[完成] 内置 Anti-Claude v3.1.20 运行时内核已部署至 {0}（共 {1} 个文件）", runtimeDir, count));
+            log(string.Format("[完成] 内置 Anti-Claude v3.1.21 运行时内核已部署至 {0}（共 {1} 个文件）", runtimeDir, count));
 
             if (activateHostDaemon)
             {
@@ -1696,7 +1709,7 @@ namespace AntiClaudePrismSuiteInstaller
                         }
                         else
                         {
-                            log("  [内核] 已激活 Anti-Claude v3.1.20 后台 CDP 守护进程与开机自启（无需再单独安装 Anti-Claude）");
+                            log("  [内核] 已激活 Anti-Claude v3.1.21 后台 CDP 守护进程与开机自启（无需再单独安装 Anti-Claude）");
                         }
                     }
                     catch (Exception ex)
@@ -1795,6 +1808,27 @@ namespace AntiClaudePrismSuiteInstaller
                     }
                     catch { }
                 }
+            }
+            string suiteBinDir = Path.Combine(suiteDir, "bin");
+            if (Directory.Exists(suiteBinDir) && !IsExistingReparsePoint(suiteBinDir))
+            {
+                try
+                {
+                    string[] binFiles = Directory.GetFiles(suiteBinDir, "prism-win-cua.exe*");
+                    for (int b = 0; b < binFiles.Length; b++)
+                    {
+                        try
+                        {
+                            if (!IsExistingReparsePoint(binFiles[b])) File.Delete(binFiles[b]);
+                        }
+                        catch { }
+                    }
+                    if (Directory.GetFileSystemEntries(suiteBinDir).Length == 0)
+                    {
+                        Directory.Delete(suiteBinDir, false);
+                    }
+                }
+                catch { }
             }
             TryRemoveEmptyPrismSuiteDir(suiteDir);
         }
@@ -2869,7 +2903,7 @@ namespace AntiClaudePrismSuiteInstaller
             lblTitle.Margin = SPad(0, 0, 0, 4);
 
             lblSubtitle = new Label();
-            lblSubtitle.Text = "已内嵌 Anti-Claude v3.1.20 内核 + 棱镜扩展 + Prism 八合一工作台 + 受控电脑操控桥（免装 Node.js · 零前置依赖）";
+            lblSubtitle.Text = "已内嵌 Anti-Claude v3.1.21 内核 + 棱镜扩展 + Prism 八合一工作台 + 受控电脑操控桥（免装 Node.js · 零前置依赖）";
             lblSubtitle.ForeColor = Color.FromArgb(148, 163, 184);
             lblSubtitle.Font = MakeFont(8.6f, FontStyle.Regular);
             lblSubtitle.AutoSize = true;
@@ -3263,7 +3297,7 @@ namespace AntiClaudePrismSuiteInstaller
         private void OnFormShown(object sender, EventArgs e)
         {
             SyncResponsiveWrapWidths();
-            AppendLog(string.Format("已载入内嵌资源清单：共 {0} 个文件（含内置 Anti-Claude v3.1.20 内核）。", manifestEntries.Count));
+            AppendLog(string.Format("已载入内嵌资源清单：共 {0} 个文件（含内置 Anti-Claude v3.1.21 内核）。", manifestEntries.Count));
             AppendLog("正在检测 WSL Antigravity 环境（最多等待 3 秒）...");
 
             ThreadPool.QueueUserWorkItem(delegate

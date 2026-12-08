@@ -1649,7 +1649,12 @@ function getDescendantIds(cascadeId, conversationsDir) {
   if (uncDir && dirState.dirMtimeMs > 0 && nowScanMs - (dirState.lastScanAt || 0) < 12000) {
     // Throttle expensive 9P directory scans during rapid WAL activity
   } else {
-  const st = fs.statSync(conversationsDir, { throwIfNoEntry: false });
+  let st = null;
+  try {
+    st = fs.statSync(conversationsDir, { throwIfNoEntry: false });
+  } catch {
+    return [];
+  }
   if (!st || !st.isDirectory()) return [];
 
   if (st.mtimeMs !== dirState.dirMtimeMs) {
@@ -4280,10 +4285,23 @@ export function maskThoughtProtectedSpans(rawText) {
 
 export function unmaskThoughtProtectedSpans(text, originals) {
   if (!text || !Array.isArray(originals) || originals.length === 0) return text;
-  return String(text).replace(/(?:⟪|<<|《|⟨|【)\s*P\s*(\d+)\s*(?:⟫|>>|》|⟩|】)/gi, (full, numStr) => {
-    const idx = Number(numStr);
-    return Number.isInteger(idx) && idx >= 0 && idx < originals.length ? originals[idx] : full;
-  });
+  const re = /(?:⟪|<<|《|⟨|【)\s*P\s*(\d+)\s*(?:⟫|>>|》|⟩|】)/gi;
+  let out = String(text);
+  // Iteratively expand up to 4 passes so nested placeholders (e.g. [REDACTED] inside code/URL spans) resolve completely
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = false;
+    const next = out.replace(re, (full, numStr) => {
+      const idx = Number(numStr);
+      if (Number.isInteger(idx) && idx >= 0 && idx < originals.length) {
+        changed = true;
+        return originals[idx];
+      }
+      return full;
+    });
+    out = next;
+    if (!changed) break;
+  }
+  return out;
 }
 
 export function clipUtf16Safe(text, maxUnits) {
@@ -6016,7 +6034,8 @@ async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
           performanceMode: ['power-save', 'balanced', 'vivid'],
           tokenUnit: ['auto', 'wan', 'kmb'],
           telCurrency: ['USD', 'CNY'],
-          telCapsuleSlots: ['all', 'compact', 'minimal']
+          telCapsuleSlots: ['all', 'compact', 'minimal'],
+          telemetryCapsuleMode: ['topbar', 'both', 'composer', 'off']
         };
         const BOOL_ALLOW = new Set([
           'showWorkbenchBtn', 'outline', 'usageExtra', 'inkStream', 'mascot', 'mascotRoam',
@@ -6026,7 +6045,7 @@ async function handleProjectRpcRequest(rawPayload, callerEntry = null) {
           'imageContextMenu', 'cleanCopy', 'sshPaste', 'inlineEditHelper',
           'sessionFork', 'composerFileDrop', 'longPasteToTxt', 'wslExplorerRevealFix', 'fastWindowRestore',
           'ignoreReducedMotion', 'opticalFacets', 'semanticAfterglow', 'compactQuotaPill',
-          'composerIntentSuggest', 'promptEnhancer'
+          'composerIntentSuggest', 'promptEnhancer', 'turnFileCards'
         ]);
         const FONT_STR_ALLOW = new Set(['chatFontFamily', 'codeFontFamily']);
         const UNSAFE_FONT_VAL_RE = /[;{}<>\\]|\/\*|url\s*\(|expression\s*\(|@import|[\x00-\x1f\x7f]/i;
@@ -7051,6 +7070,8 @@ async function sync(opts = {}) {
         if (!seenRawTargetIds.has(id)) skippedNonHostTargets.delete(id);
       }
     }
+  } catch (err) {
+    console.warn(`[Anti-Claude Daemon] sync error: ${String(err?.message || err)}`);
   } finally {
     isSyncing = false;
   }
@@ -7134,7 +7155,7 @@ function getCachedBootPayload() {
   return cachedBootPayloadBase;
 }
 
-const CUA_PLUGIN_POLL_MS = 4000;
+const CUA_PLUGIN_POLL_MS = 2000;
 
 function cleanupStaleCuaBrokerFiles({
   homeDir = os.homedir(),
@@ -7161,26 +7182,55 @@ function cleanupStaleCuaBrokerFiles({
   }
 }
 
+async function readExplicitCuaToolsEnabled(settingsFile, fsPromises = fs.promises) {
+  try {
+    const lst = typeof fsPromises.lstat === 'function'
+      ? await fsPromises.lstat(settingsFile)
+      : await fsPromises.stat(settingsFile);
+    if (!lst || !lst.isFile() || (typeof lst.isSymbolicLink === 'function' && lst.isSymbolicLink())) {
+      return { hasExplicit: false, enabled: false, sig: 'missing' };
+    }
+    const raw = await fsPromises.readFile(settingsFile, 'utf8');
+    const parsed = JSON.parse(raw);
+    const sig = `${lst.size}:${lst.mtimeMs}`;
+    if (parsed && typeof parsed === 'object' && typeof parsed.toolsEnabled === 'boolean') {
+      return { hasExplicit: true, enabled: parsed.toolsEnabled, sig };
+    }
+    return { hasExplicit: false, enabled: false, sig };
+  } catch {
+    return { hasExplicit: false, enabled: false, sig: 'missing' };
+  }
+}
+
 export async function isPrismCuaPluginEnabled({
   homeDir = os.homedir(),
   pluginJsonPath = '',
+  settingsFilePath = '',
   env = process.env,
   fsPromises = fs.promises
 } = {}) {
   if (String(env?.PRISM_FORCE_CUA_BROKER || '') === '1') return true;
   const target = pluginJsonPath || path.join(homeDir, '.gemini', 'config', 'plugins', 'prism-cua', 'plugin.json');
+  const settingsTarget = settingsFilePath || path.join(homeDir, '.gemini', 'antigravity', 'prism-suite', 'cua-settings.json');
+  let parsedPlugin = null;
   try {
     const raw = await fsPromises.readFile(target, 'utf8');
-    const parsed = JSON.parse(raw);
-    return Boolean(parsed && typeof parsed === 'object' && parsed.disabled !== true);
+    parsedPlugin = JSON.parse(raw);
   } catch {
     return false;
   }
+  if (!parsedPlugin || typeof parsedPlugin !== 'object') return false;
+  const settingsState = await readExplicitCuaToolsEnabled(settingsTarget, fsPromises);
+  if (settingsState.hasExplicit) {
+    return settingsState.enabled;
+  }
+  return parsedPlugin.disabled !== true;
 }
 
 export function createCuaBrokerLifecycleController({
   homeDir = os.homedir(),
   pluginJsonPath = '',
+  settingsFilePath = '',
   brokerFilePath = '',
   env = process.env,
   fsPromises = fs.promises,
@@ -7199,6 +7249,8 @@ export function createCuaBrokerLifecycleController({
 } = {}) {
   const resolvedPluginJson =
     pluginJsonPath || path.join(homeDir, '.gemini', 'config', 'plugins', 'prism-cua', 'plugin.json');
+  const resolvedSettingsJson =
+    settingsFilePath || path.join(homeDir, '.gemini', 'antigravity', 'prism-suite', 'cua-settings.json');
   let activeCuaBroker = null;
   let brokerRunning = false;
   let lastMtimeSig = '';
@@ -7220,18 +7272,36 @@ export function createCuaBrokerLifecycleController({
       } catch {
         st = null;
       }
+      let sst = null;
+      try {
+        sst = typeof fsPromises.lstat === 'function'
+          ? await fsPromises.lstat(resolvedSettingsJson)
+          : await fsPromises.stat(resolvedSettingsJson);
+        if (sst && typeof sst.isSymbolicLink === 'function' && sst.isSymbolicLink()) sst = null;
+      } catch {
+        sst = null;
+      }
       if (!st || !st.isFile()) {
         lastMtimeSig = 'missing';
         desiredEnabled = false;
       } else {
-        const sig = `${st.size}:${st.mtimeMs}`;
+        const pSig = `${st.size}:${st.mtimeMs}`;
+        const sSig = (sst && sst.isFile()) ? `${sst.size}:${sst.mtimeMs}` : 'none';
+        const sig = `p:${pSig}|s:${sSig}`;
         if (sig === lastMtimeSig && lastDesiredEnabled !== null) {
           desiredEnabled = lastDesiredEnabled;
         } else {
           try {
             const raw = await fsPromises.readFile(resolvedPluginJson, 'utf8');
             const parsed = JSON.parse(raw);
-            desiredEnabled = Boolean(parsed && typeof parsed === 'object' && parsed.disabled !== true);
+            if (!parsed || typeof parsed !== 'object') {
+              desiredEnabled = false;
+            } else {
+              const settingsState = await readExplicitCuaToolsEnabled(resolvedSettingsJson, fsPromises);
+              desiredEnabled = settingsState.hasExplicit
+                ? settingsState.enabled
+                : parsed.disabled !== true;
+            }
             lastMtimeSig = sig;
           } catch {
             desiredEnabled = lastDesiredEnabled === true;
@@ -7360,6 +7430,8 @@ if (isMainModule) {
       }, 90_000).unref?.();
     }
     await sync();
-    setInterval(sync, 2500);
+    setInterval(() => {
+      sync().catch(() => {});
+    }, 2500);
   }
 }

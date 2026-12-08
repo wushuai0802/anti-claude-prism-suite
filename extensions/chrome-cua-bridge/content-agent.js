@@ -265,6 +265,19 @@
         },
         set() {}
       });
+      // Main-world scripts bypass isolated-world wrappers; observe actual DOM attribute mutations and revert immediately
+      if (typeof MutationObserver === 'function' && !el.__prismPwdObserver) {
+        const obs = new MutationObserver(() => {
+          try {
+            const rawAttr = Element.prototype.getAttribute.call(el, 'type');
+            if (String(rawAttr || '').toLowerCase() !== 'password') {
+              Element.prototype.setAttribute.call(el, 'type', 'password');
+            }
+          } catch {}
+        });
+        obs.observe(el, { attributes: true, attributeFilter: ['type'] });
+        el.__prismPwdObserver = obs;
+      }
     } catch {}
   }
 
@@ -534,7 +547,7 @@
           return {
             detected: true,
             provider: 'HumanChallenge',
-            reason: `检测到人机验证提示：${txt}`
+            reason: '检测到页面人机验证提示标题，请人工完成验证'
           };
         }
       }
@@ -1090,7 +1103,9 @@
       } else if (Number.isFinite(Number(step.x)) && Number.isFinite(Number(step.y))) {
         overrideX = Math.round(Number(step.x));
         overrideY = Math.round(Number(step.y));
-        el = document.elementFromPoint(overrideX, overrideY);
+        el = typeof deepElementFromPoint === 'function'
+          ? deepElementFromPoint(overrideX, overrideY)
+          : document.elementFromPoint(overrideX, overrideY);
         if (!el) {
           return { ok: false, code: 'POINT_OUT_OF_VIEWPORT', error: `坐标 (${overrideX}, ${overrideY}) 未命中页面可见元素` };
         }
@@ -1146,7 +1161,11 @@
         el = resolved.el;
         ref = resolved.ref;
       } else if (Number.isFinite(Number(step.x)) && Number.isFinite(Number(step.y))) {
-        el = document.elementFromPoint(Math.round(Number(step.x)), Math.round(Number(step.y)));
+        const tx = Math.round(Number(step.x));
+        const ty = Math.round(Number(step.y));
+        el = typeof deepElementFromPoint === 'function'
+          ? deepElementFromPoint(tx, ty)
+          : document.elementFromPoint(tx, ty);
       } else if (document.activeElement && document.activeElement !== document.body) {
         el = document.activeElement;
       }
@@ -1300,6 +1319,18 @@
       const resolved = resolveRefElement(rawRef);
       if (!resolved.ok) return resolved;
       const { el, ref } = resolved;
+      if (isSensitiveField(el)) {
+        const msg = '目标下拉框为密码或支付敏感字段，已拦截自动选择，请人工操作';
+        return {
+          ok: false,
+          blocked: true,
+          humanRequired: true,
+          handoffRequired: true,
+          code: 'PASSWORD_FIELD_BLOCKED',
+          reason: msg,
+          error: msg
+        };
+      }
       if (!(el instanceof HTMLSelectElement)) {
         return { ok: false, code: 'NOT_SELECT_ELEMENT', error: `元素 ${ref} 不是原生 <select> 下拉框` };
       }
@@ -1415,6 +1446,18 @@
       const resolved = resolveRefElement(rawRef);
       if (!resolved.ok) return resolved;
       const { el, ref } = resolved;
+      if (isSensitiveField(el)) {
+        const msg = '目标字段为密码或支付敏感区域，已拦截自动聚焦，请人工操作';
+        return {
+          ok: false,
+          blocked: true,
+          humanRequired: true,
+          handoffRequired: true,
+          code: 'PASSWORD_FIELD_BLOCKED',
+          reason: msg,
+          error: msg
+        };
+      }
       try {
         el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
       } catch {}
@@ -1448,7 +1491,9 @@
             ok: false,
             blocked: true,
             humanRequired: true,
-            code: 'CAPTCHA_HUMAN_REQUIRED',
+            handoffRequired: true,
+            pausedHandoff: true,
+            code: 'CAPTCHA_HANDOFF',
             captcha: gate,
             error: `等待期间出现人机验证挑战（${gate.provider}），请人工完成验证`
           };
@@ -1535,17 +1580,35 @@
         return makeError('NOT_TOTP_INPUT', 'vault_fill_totp 的 totpRef 必须指向有效的 <input> 控件');
       }
 
+      const baseUri = String(document.baseURI || window.location.href);
+      const pageOrigin = window.location.origin.toLowerCase();
+      try {
+        const baseOrigin = new URL(baseUri, window.location.href).origin.toLowerCase();
+        if (baseOrigin !== pageOrigin) {
+          return makeError(
+            'CROSS_ORIGIN_FORM_ACTION_BLOCKED',
+            `安全护栏：检测到 <base href> 指向外部域 (${baseOrigin})，已拒绝注入凭据`
+          );
+        }
+      } catch {
+        return makeError('INVALID_FORM_ACTION', '页面 baseURI 格式异常，已拒绝盲注');
+      }
       const anchorInput = passEl || totpEl;
       const enclosingForm = anchorInput?.form || submitEl?.form || anchorInput?.closest?.('form') || null;
-      for (const actAttr of [
-        enclosingForm?.getAttribute?.('action') || '',
-        submitEl?.getAttribute?.('formaction') || ''
-      ]) {
+      const candidateForms = [passEl?.form, totpEl?.form, userEl?.form, submitEl?.form, anchorInput?.closest?.('form')].filter(Boolean);
+      const actionAttrs = [submitEl?.getAttribute?.('formaction') || ''];
+      for (const fm of candidateForms) {
+        actionAttrs.push(fm?.getAttribute?.('action') || '');
+      }
+      for (const actAttr of actionAttrs) {
         const trimmedAct = String(actAttr || '').trim();
-        if (!trimmedAct || trimmedAct.startsWith('#') || /^javascript:/i.test(trimmedAct)) continue;
+        if (!trimmedAct) continue;
+        if (/^javascript:/i.test(trimmedAct)) {
+          return makeError('INVALID_FORM_ACTION', '表单提交地址包含 javascript: 协议，已拒绝盲注');
+        }
         try {
-          const resolvedFormOrigin = new URL(trimmedAct, window.location.href).origin.toLowerCase();
-          if (resolvedFormOrigin !== window.location.origin.toLowerCase()) {
+          const resolvedFormOrigin = new URL(trimmedAct, baseUri).origin.toLowerCase();
+          if (resolvedFormOrigin !== pageOrigin) {
             return makeError(
               'CROSS_ORIGIN_FORM_ACTION_BLOCKED',
               `安全护栏：检测到表单提交目标指向外部域 (${resolvedFormOrigin})，已拒绝注入凭据`

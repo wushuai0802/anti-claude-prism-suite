@@ -24,7 +24,7 @@ import {
   resolveStateDirFromUserDir,
   resolveUserDir
 } from './install.mjs';
-import { parseWindowsLnkBuffer, updateWindowsLnkArguments } from './vendor/anti-claude/core/ms-lnk.mjs';
+import { parseWindowsLnkBuffer, resolveWindowsShortcutRoots, updateWindowsLnkArguments } from './vendor/anti-claude/core/ms-lnk.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const GENERATED_EXTENSION_FILES = ['prism-suite-00-prefs.js'];
@@ -97,14 +97,10 @@ function getWinSystem32Exe(exeName) {
 }
 
 function enumerateAntigravityShortcutsOnWin(homeDir = os.homedir()) {
-  const roots = [
-    path.join(homeDir, 'Desktop'),
-    process.env.OneDrive ? path.join(process.env.OneDrive, 'Desktop') : '',
-    process.env.APPDATA ? path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs') : '',
-    process.env.APPDATA
-      ? path.join(process.env.APPDATA, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar')
-      : ''
-  ].filter(Boolean);
+  const roots = resolveWindowsShortcutRoots({
+    ...process.env,
+    ...(homeDir ? { USERPROFILE: homeDir } : {})
+  });
 
   const seenRoots = new Set();
   const out = [];
@@ -158,9 +154,17 @@ function cleanWindowsHostArtifactsOnKernelUninstall() {
         });
       } catch {}
     }
+    try {
+      execFileSync(regExe, ['delete', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'Anti-Claude-Daemon', '/f'], {
+        windowsHide: true,
+        timeout: 5000,
+        stdio: 'ignore'
+      });
+    } catch {}
   }
 
   for (const lnkPath of enumerateAntigravityShortcutsOnWin()) {
+    const tmpLnk = `${lnkPath}.prism-uninst-${process.pid}`;
     try {
       const lst = fs.lstatSync(lnkPath, { throwIfNoEntry: false });
       if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size > 512 * 1024) continue;
@@ -174,10 +178,11 @@ function cleanWindowsHostArtifactsOnKernelUninstall() {
         .replace(/"[^"]*"|((?:^|\s+)--remote-debugging-port=0(?=\s|$))/gi, (m, flagHit) => (flagHit ? (m.startsWith(' ') || m.startsWith('\t') ? ' ' : '') : m))
         .trim();
       const updatedBuf = updateWindowsLnkArguments(buf, nextArgs);
-      const tmpLnk = `${lnkPath}.prism-uninst-${process.pid}`;
       fs.writeFileSync(tmpLnk, updatedBuf);
       fs.renameSync(tmpLnk, lnkPath);
-    } catch {}
+    } catch {
+      try { if (fs.existsSync(tmpLnk)) fs.rmSync(tmpLnk, { force: true }); } catch {}
+    }
   }
 }
 
@@ -217,12 +222,7 @@ export function uninstallKernel({ userDir = resolveUserDir(), stateDir, deactiva
     } catch {}
   }
 
-  if (runtimeLst && !runtimeLst.isSymbolicLink() && runtimeLst.isDirectory()) {
-    fs.rmSync(runtimeDir, { recursive: true, force: true });
-    removed.push(runtimeDir);
-  }
-
-  // Clean CUA broker / NativeMessaging host manifests in prism-suite & stateDir
+  // Clean host artifacts & suite metadata BEFORE deleting runtimeDir so a locked prism-win-cua.exe never aborts registry/shortcut/purge cleanup
   const suiteDir = path.dirname(resolveChromeBridgeTargetDir(resolvedUserDir, resolvedStateDir));
   for (const dir of [suiteDir, resolvedStateDir]) {
     for (const metaFile of KERNEL_SUITE_METADATA_FILES) {
@@ -237,6 +237,10 @@ export function uninstallKernel({ userDir = resolveUserDir(), stateDir, deactiva
 
   if (deactivateDaemon) {
     cleanWindowsHostArtifactsOnKernelUninstall();
+    const vbsPath = path.join(resolvedStateDir, 'Anti-Claude-Daemon.vbs');
+    if (removeRegularFileIfPresent(vbsPath)) {
+      removed.push(vbsPath);
+    }
   } else {
     // In sandbox / non-daemon mode, clean untouched template user/base files we deployed
     const baseDir = path.join(resolvedStateDir, 'base');
@@ -260,6 +264,15 @@ export function uninstallKernel({ userDir = resolveUserDir(), stateDir, deactiva
       if (subLst && !subLst.isSymbolicLink() && subLst.isDirectory()) {
         fs.rmSync(subDir, { recursive: true, force: true });
       }
+    }
+  }
+
+  if (runtimeLst && !runtimeLst.isSymbolicLink() && runtimeLst.isDirectory()) {
+    try {
+      fs.rmSync(runtimeDir, { recursive: true, force: true });
+      removed.push(runtimeDir);
+    } catch {
+      // Locked native relay binary (e.g. Chrome holding prism-win-cua.exe): continue cleanly without aborting --purge
     }
   }
 
