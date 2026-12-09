@@ -9993,7 +9993,7 @@ test('Test 65: PR #5 core security hardening (cmd metachar, mixed-slash UNC, red
     fs.mkdirSync(vendorRepoDir, { recursive: true });
     assert.throws(() => validateCodexTaskCwd(prismStateDir), (e) => e?.code === 'SENSITIVE_CWD_BLOCKED');
     assert.throws(() => validateCodexTaskCwd(os.homedir()), (e) => e?.code === 'SENSITIVE_CWD_BLOCKED');
-    assert.equal(validateCodexTaskCwd(vendorRepoDir), fs.realpathSync(vendorRepoDir));
+    assert.equal(validateCodexTaskCwd(vendorRepoDir), (fs.realpathSync.native || fs.realpathSync)(vendorRepoDir));
     const cxsMgr = createCodexSubagentManager({
       stateDir: path.join(tmp, 'cxs-state'),
       defaultRoot: ampDir,
