@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Prism Files MCP App Server (Clean-Room Original, MIT, Zero External Dependencies)
- * Part of Anti-Claude Prism Suite v1.3.3
+ * Part of Anti-Claude Prism Suite v1.3.4
  *
  * Implements MCP stdio JSON-RPC 2.0 + SEP-1865 MCP Apps UI resources:
  *   - Model-visible tools (strictly 8):
@@ -57,7 +57,7 @@ export const APP_URI = 'ui://prism-files/app.html';
 export const INLINE_URI = 'ui://prism-files/inline.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 export const CUA_EXTENSION_ID = 'lbmibnghmlnidfiihkegicaejaacmkca';
-const SERVER_INFO = { name: 'prism-files', version: '1.3.3' };
+const SERVER_INFO = { name: 'prism-files', version: '1.3.4' };
 const MAX_TEXT_PREVIEW_BYTES = 256 * 1024;
 const MAX_IMAGE_PREVIEW_BYTES = 4 * 1024 * 1024;
 const MAX_SAVE_BYTES = 512 * 1024;
@@ -5232,8 +5232,18 @@ export function createPrismFilesServer({
         const task = args?.taskId ? codexSubagent.getTask(args.taskId) : null;
         const st = codexSubagent.getStatus({ forceProbe: false });
         const payload = task ? { ok: true, task, runningCount: st.runningCount } : st;
+        const recentLines = !task && Array.isArray(st.tasks) && st.tasks.length
+          ? '\n' + st.tasks.slice(0, 5).map((t) => {
+              const sec = Math.round((Number(t.durationMs) || 0) / 1000);
+              const detail = t.error ? ` | err: ${t.error.slice(0, 120)}` : (t.output ? ` | out: ${t.output.replace(/\s+/g, ' ').slice(0, 100)}` : '');
+              return `- ${t.id} [${t.status}] (${sec}s) ${t.promptPreview || ''}${detail}`;
+            }).join('\n')
+          : '';
+        const text = task
+          ? `${task.id}: ${task.status}${task.error ? `\nError: ${task.error}` : ''}${task.output ? `\n${task.output}` : ''}`
+          : `Codex subagent running=${st.runningCount}, recent=${st.tasks.length}${recentLines}`;
         return {
-          content: [{ type: 'text', text: task ? `${task.id}: ${task.status}${task.output ? `\n${task.output}` : ''}` : `Codex subagent running=${st.runningCount}, recent=${st.tasks.length}` }],
+          content: [{ type: 'text', text }],
           structuredContent: payload
         };
       }

@@ -71,16 +71,23 @@ function acquireInstallLock(stateDir) {
         try {
           const st = fs.lstatSync(lockPath, { throwIfNoEntry: false });
           if (st && !st.isSymbolicLink() && st.isFile()) {
-            const raw = fs.readFileSync(lockPath, 'utf8');
-            const parsed = JSON.parse(raw);
-            const age = Date.now() - (Number(parsed?.ts) || st.mtimeMs || 0);
-            if (age > 60000) {
-              stale = true;
-            } else if (Number.isInteger(parsed?.pid) && parsed.pid > 0 && parsed.pid !== process.pid) {
-              try {
-                process.kill(parsed.pid, 0);
-              } catch (killErr) {
-                if (killErr && killErr.code === 'ESRCH') stale = true;
+            let parsed = null;
+            try {
+              parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+            } catch {
+              const corruptAge = Date.now() - (st.mtimeMs || 0);
+              if (corruptAge > 5000) stale = true;
+            }
+            if (parsed && typeof parsed === 'object') {
+              const age = Date.now() - (Number(parsed?.ts) || st.mtimeMs || 0);
+              if (age > 60000) {
+                stale = true;
+              } else if (Number.isInteger(parsed?.pid) && parsed.pid > 0 && parsed.pid !== process.pid) {
+                try {
+                  process.kill(parsed.pid, 0);
+                } catch (killErr) {
+                  if (killErr && killErr.code === 'ESRCH') stale = true;
+                }
               }
             }
           }

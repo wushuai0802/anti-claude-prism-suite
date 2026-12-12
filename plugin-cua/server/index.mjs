@@ -42,7 +42,7 @@ const MAX_STDIN_BUFFER_BYTES = 16 * 1024 * 1024;
 
 export const SERVER_INFO = Object.freeze({
   name: 'prism-cua_control',
-  version: '1.3.3'
+  version: '1.3.4'
 });
 
 const ASSERTION_SCHEMA = {

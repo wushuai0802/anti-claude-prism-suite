@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const AGENT_VERSION = '1.3.3';
+  const AGENT_VERSION = '1.3.4';
   if (
     window.__prismCuaContentAgent &&
     window.__prismCuaContentAgent.version === AGENT_VERSION &&

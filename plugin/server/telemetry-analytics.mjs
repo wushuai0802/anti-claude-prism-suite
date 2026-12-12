@@ -490,6 +490,14 @@ function discoverCrossHostConversationDirs({
   return out;
 }
 
+export function resolveLargeDbLiveCooldownMs(totalBytes = 0) {
+  const bytes = Number(totalBytes) || 0;
+  if (bytes >= 48 * 1024 * 1024) return 15_000;
+  if (bytes >= 16 * 1024 * 1024) return 8_000;
+  if (bytes >= 1 * 1024 * 1024) return 3_000;
+  return 0;
+}
+
 export function getDbSignature(dbPath) {
   try {
     const st = fs.statSync(dbPath, { throwIfNoEntry: false });
@@ -501,6 +509,7 @@ export function getDbSignature(dbPath) {
     return {
       dbPath,
       mtimeMs: Math.max(st.mtimeMs, walHasData ? wst.mtimeMs : 0),
+      totalBytes: st.size + (walHasData ? wst.size : 0),
       sig: `${st.size}:${Math.floor(st.mtimeMs)}|${walSig}`
     };
   } catch {
@@ -1367,7 +1376,8 @@ export function createTelemetryEngine({
         killed: Boolean(sm?.killed),
         sig: st.sig,
         dbPath: st.dbPath,
-        mtimeMs: st.mtimeMs
+        mtimeMs: st.mtimeMs,
+        totalBytes: st.totalBytes || 0
       });
     }
 
@@ -1377,20 +1387,34 @@ export function createTelemetryEngine({
     const activeTargetPath = wantedAgent ? wantedAgent.dbPath : rootMatch.dbPath;
     const activeTargetSig = wantedAgent ? wantedAgent.sig : rootMatch.st.sig;
     const activeTargetMtime = wantedAgent ? wantedAgent.mtimeMs : rootMatch.st.mtimeMs;
+    const activeTargetTotalBytes = wantedAgent ? (wantedAgent.totalBytes || 0) : (rootMatch.st.totalBytes || 0);
+    const isTargetRunning = Boolean(wantedAgent ? wantedAgent.running : rootSummary.running);
     const cacheKey = `${activeTargetPath}|${limitSteps}`;
 
     const nowMs = Date.now();
     let detail = null;
     const cached = liveSessionCache.get(cacheKey);
+    const cacheElapsedMs = cached ? (nowMs - (cached.at || 0)) : -1;
     const withinUncThrottle = Boolean(
       !force &&
       cached &&
       cached.payload?.hasData &&
       isUncPath(activeTargetPath) &&
-      nowMs - (cached.at || 0) < UNC_LIVE_MIN_REFRESH_MS
+      cacheElapsedMs >= 0 &&
+      cacheElapsedMs < UNC_LIVE_MIN_REFRESH_MS
+    );
+    const largeDbCooldownMs = resolveLargeDbLiveCooldownMs(activeTargetTotalBytes);
+    const withinLargeDbThrottle = Boolean(
+      !force &&
+      cached &&
+      cached.payload?.hasData &&
+      isTargetRunning &&
+      largeDbCooldownMs > 0 &&
+      cacheElapsedMs >= 0 &&
+      cacheElapsedMs < largeDbCooldownMs
     );
     let servedSig = activeTargetSig;
-    if (!force && cached && (cached.sig === activeTargetSig || withinUncThrottle)) {
+    if (!force && cached && (cached.sig === activeTargetSig || withinUncThrottle || withinLargeDbThrottle)) {
       detail = cached.payload;
       servedSig = cached.sig || activeTargetSig;
     } else {

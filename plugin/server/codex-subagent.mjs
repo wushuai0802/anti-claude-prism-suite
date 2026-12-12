@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { isSensitiveFilePath, safeRealpathSync } from './redact-shared.mjs';
+import { isSensitiveFilePath, redactSensitiveText, safeRealpathSync } from './redact-shared.mjs';
 
 const CONFIG_SCHEMA = 1;
 const VALID_PERMISSIONS = new Set(['read-only', 'workspace-write', 'full-access']);
@@ -293,6 +293,21 @@ export function parseCodexJsonlEvents(rawText = '') {
   return { sessionId, lastAgentMessage, errorText, eventCount };
 }
 
+export function resolveWinCmdBinary(platform = process.platform, isWsl = false, existsFn = fs.existsSync, env = process.env) {
+  if (platform === 'win32') {
+    const comSpec = String(env?.ComSpec || env?.COMSPEC || '').trim();
+    if (comSpec && existsFn(comSpec)) return comSpec;
+    const sysRoot = String(env?.SystemRoot || env?.WINDIR || 'C:\\Windows').trim();
+    const sysCmd = path.win32.join(sysRoot, 'System32', 'cmd.exe');
+    return existsFn(sysCmd) ? sysCmd : 'cmd.exe';
+  }
+  if (isWsl) {
+    const wslCmd = '/mnt/c/Windows/System32/cmd.exe';
+    return existsFn(wslCmd) ? wslCmd : 'cmd.exe';
+  }
+  return '';
+}
+
 export function createCodexSubagentManager({
   stateDir = path.join(os.homedir(), '.gemini', 'antigravity', 'prism-suite'),
   defaultRoot = '',
@@ -302,24 +317,33 @@ export function createCodexSubagentManager({
   probeImpl = null
 } = {}) {
   const configFile = path.join(stateDir, 'codex-subagent.json');
+  const tasksFile = path.join(stateDir, 'codex-subagent-tasks.json');
+  let historyStamp = '';
+  let heartbeat;
   const isWsl = detectIsWsl(platform, env);
   const tasks = new Map(); // id -> taskRecord
   const activeChildren = new Map(); // id -> { child, timer, outFile }
   let probeCache = { at: 0, value: null };
 
-  function loadConfig() {
+  function loadConfig({ throwOnReadError = false } = {}) {
     const base = defaultCodexSubagentConfig();
     if (!fs.existsSync(configFile)) return base;
     try {
-      const parsed = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(configFile, 'utf8').replace(/^\uFEFF/, ''));
       return normalizeConfig(parsed);
-    } catch {
+    } catch (err) {
+      if (throwOnReadError) {
+        throw Object.assign(
+          new Error(`读取现有 codex-subagent.json 失败，已中止覆盖保存以防清空设置: ${String(err?.message || err).slice(0, 120)}`),
+          { code: 'CONFIG_READ_FAILED_WRITE_BLOCKED' }
+        );
+      }
       return base;
     }
   }
 
   function saveConfig(patch) {
-    const next = normalizeConfig(patch, loadConfig());
+    const next = normalizeConfig(patch, loadConfig({ throwOnReadError: true }));
     writeJsonAtomic0600(configFile, next);
     return next;
   }
@@ -333,7 +357,7 @@ export function createCodexSubagentManager({
     if (platform !== 'win32') {
       const nativeCheck = spawnSync('codex', ['--version'], {
         encoding: 'utf8',
-        timeout: 6000,
+        timeout: 12000,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -342,12 +366,12 @@ export function createCodexSubagentManager({
         return { available: true, mode: 'native', command: 'codex', useWindowsPaths: false, version: ver };
       }
     }
-    // 2. Windows native or WSL -> Windows npm codex.cmd fallback
-    const winCmd = platform === 'win32' ? 'cmd.exe' : (isWsl ? 'cmd.exe' : '');
+    // 2. Windows native or WSL -> Windows npm codex.cmd fallback (also works when WSL appendWindowsPath=false)
+    const winCmd = resolveWinCmdBinary(platform, isWsl, fs.existsSync, env);
     if (winCmd) {
       const winCheck = spawnSync(winCmd, ['/d', '/s', '/c', 'codex --version'], {
         encoding: 'utf8',
-        timeout: 8000,
+        timeout: 12000,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -375,18 +399,110 @@ export function createCodexSubagentManager({
     return { ...res };
   }
 
+  function newestFirst(a, b) {
+    return Date.parse(b.startedAt) - Date.parse(a.startedAt);
+  }
+
   function trimTaskHistory() {
-    while (tasks.size > MAX_STORED_TASKS) {
-      let oldestCompleted = '';
-      for (const [id, rec] of tasks.entries()) {
-        if (rec.status !== 'running') {
-          oldestCompleted = id;
+    const sorted = [...tasks.values()].sort(newestFirst);
+    for (const rec of sorted.slice(MAX_STORED_TASKS)) {
+      if (!activeChildren.has(rec.id)) tasks.delete(rec.id);
+    }
+    return sorted.slice(0, MAX_STORED_TASKS);
+  }
+
+  function mergeTaskHistory(force = false) {
+    const stat = fs.statSync(tasksFile, { throwIfNoEntry: false });
+    if (!stat) {
+      historyStamp = '';
+      return;
+    }
+    const stamp = stat.mtimeMs + ':' + stat.size;
+    if (!force && stamp === historyStamp) return;
+    const data = JSON.parse(fs.readFileSync(tasksFile, 'utf8').replace(/^\uFEFF/, ''));
+    if (data?.schema !== 1 || !Array.isArray(data.tasks)) throw new Error('Invalid Codex history');
+    for (const rec of data.tasks) {
+      if (!rec?.id || !Number.isFinite(Date.parse(rec.startedAt))) continue;
+      // Keep local child references and full-length results, including a just-finished task.
+      if (activeChildren.has(rec.id) || tasks.get(rec.id)?.local) continue;
+      tasks.set(rec.id, { ...sanitizeTaskView(rec), lastActiveAt: rec.lastActiveAt || data.updatedAt || rec.startedAt });
+    }
+    historyStamp = stamp;
+  }
+
+  function interruptOrphans(timeoutSec) {
+    const now = Date.now();
+    let changed = false;
+    for (const rec of tasks.values()) {
+      if (rec.status !== 'running' || activeChildren.has(rec.id)) continue;
+      if (now - Date.parse(rec.startedAt) <= (timeoutSec + 60) * 1000 &&
+          now - Date.parse(rec.lastActiveAt) <= 30_000) continue;
+      rec.status = 'interrupted';
+      rec.finishedAt = new Date(now).toISOString();
+      if (!rec.error) rec.error = '所属 MCP 进程已重启或退出，任务未收到完成回调';
+      changed = true;
+    }
+    return changed;
+  }
+
+  function refreshTaskHistory(config = loadConfig()) {
+    try {
+      mergeTaskHistory();
+      trimTaskHistory();
+      // Time passes even when the cached file hasn't changed.
+      if (interruptOrphans(config.defaultTimeoutSec)) persistTaskHistory();
+    } catch {} // History is optional; keep the in-memory view on read failure.
+  }
+
+  function persistTaskHistory() {
+    // Serialize the read/merge/rename transaction, not just the final rename.
+    const lock = tasksFile + '.lock';
+    let fd;
+    try {
+      fs.mkdirSync(stateDir, { recursive: true });
+      for (let attempt = 0; ; attempt++) {
+        try {
+          fd = fs.openSync(lock, 'wx', 0o600);
           break;
+        } catch (err) {
+          if (err.code !== 'EEXIST' || attempt >= 10) return;
+          const stat = fs.statSync(lock, { throwIfNoEntry: false });
+          if (stat && Date.now() - stat.mtimeMs > 30_000) fs.unlinkSync(lock);
+          else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
         }
       }
-      if (!oldestCompleted) break;
-      tasks.delete(oldestCompleted);
+      mergeTaskHistory(true);
+      interruptOrphans(loadConfig().defaultTimeoutSec);
+      const updatedAt = new Date().toISOString();
+      const records = trimTaskHistory().map(rec => {
+        const view = sanitizeTaskView(rec);
+        view.promptPreview = redactSensitiveText(view.promptPreview);
+        view.output = redactSensitiveText(view.output).slice(0, 4000);
+        view.error = redactSensitiveText(view.error).slice(0, 1000);
+        // Only the owner may renew a running task's lease.
+        if (view.status === 'running') view.lastActiveAt = activeChildren.has(rec.id) ? updatedAt : rec.lastActiveAt;
+        return view;
+      });
+      writeJsonAtomic0600(tasksFile, { schema: 1, updatedAt, tasks: records });
+      historyStamp = '';
+    } catch {} finally {
+      if (fd !== undefined) {
+        try { fs.closeSync(fd); } catch {}
+        try { fs.unlinkSync(lock); } catch {}
+      }
     }
+  }
+
+  function childStateChanged() {
+    if (activeChildren.size && !heartbeat) {
+      heartbeat = setInterval(persistTaskHistory, 10_000);
+      heartbeat.unref();
+    } else if (!activeChildren.size) {
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+    }
+    trimTaskHistory();
+    persistTaskHistory();
   }
 
   function sanitizeTaskView(rec) {
@@ -414,21 +530,23 @@ export function createCodexSubagentManager({
 
   function getStatus({ forceProbe = false } = {}) {
     const config = loadConfig();
+    refreshTaskHistory(config);
     const cli = probe({ force: forceProbe });
     const list = Array.from(tasks.values())
-      .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
+      .sort(newestFirst)
       .map(sanitizeTaskView);
     return {
       ok: true,
       config,
       cli,
-      runningCount: activeChildren.size,
+      runningCount: Math.max(activeChildren.size, list.filter((t) => t.status === 'running').length),
       tasks: list
     };
   }
 
   function cancelTask(taskId) {
     const id = String(taskId || '').trim();
+    if (!tasks.has(id)) refreshTaskHistory();
     const rec = tasks.get(id);
     if (!rec) {
       return { ok: false, code: 'TASK_NOT_FOUND', error: `未找到 Codex 子代理任务: ${id}` };
@@ -442,6 +560,7 @@ export function createCodexSubagentManager({
     rec.status = 'cancelled';
     rec.finishedAt = new Date().toISOString();
     rec.error = '已由用户手动中止';
+    childStateChanged();
     try { handle.child.kill('SIGTERM'); } catch {}
     setTimeout(() => {
       try { handle.child.kill('SIGKILL'); } catch {}
@@ -536,6 +655,7 @@ export function createCodexSubagentManager({
       : resolvedCwd;
 
     const taskRec = {
+      local: true,
       id,
       status: 'running',
       permission: effPerm,
@@ -552,15 +672,23 @@ export function createCodexSubagentManager({
       error: ''
     };
     tasks.set(id, taskRec);
-    trimTaskHistory();
 
     let stdoutBuf = '';
     let stderrBuf = '';
-    const child = spawnImpl(spawnCmd, spawnArgs, {
-      cwd: spawnCwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true
-    });
+    let child;
+    try {
+      child = spawnImpl(spawnCmd, spawnArgs, {
+        cwd: spawnCwd,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+    } catch (err) {
+      taskRec.status = 'failed';
+      taskRec.finishedAt = new Date().toISOString();
+      taskRec.error = String(err?.message || err).slice(0, 800);
+      childStateChanged();
+      throw err;
+    }
 
     const completionPromise = new Promise((resolve) => {
       let settled = false;
@@ -589,6 +717,7 @@ export function createCodexSubagentManager({
             ? `${errMsg}（最近上游事件：${parsed.errorText}）`
             : baseErr;
           taskRec.error = combinedErr.slice(0, 800);
+          childStateChanged();
         }
         resolve({ ok: taskRec.status === 'completed', task: sanitizeTaskView(taskRec) });
       };
@@ -600,6 +729,7 @@ export function createCodexSubagentManager({
       }, effTimeoutMs);
 
       activeChildren.set(id, { child, timer, outFile });
+      childStateChanged();
 
       child.stdout?.on('data', (chunk) => {
         if (stdoutBuf.length < 512_000) stdoutBuf += String(chunk);
@@ -629,13 +759,19 @@ export function createCodexSubagentManager({
     });
   }
 
+  refreshTaskHistory();
+
   return {
     configFile,
+    tasksFile,
     getConfig: loadConfig,
     setConfig: saveConfig,
     probe,
     getStatus,
-    getTask: (id) => sanitizeTaskView(tasks.get(String(id || '').trim())),
+    getTask(id) {
+      refreshTaskHistory();
+      return sanitizeTaskView(tasks.get(String(id || '').trim()));
+    },
     runTask,
     cancelTask
   };

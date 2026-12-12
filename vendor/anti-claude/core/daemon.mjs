@@ -6365,7 +6365,9 @@ export function isAllowedOrigin(rawUrl) {
   }
   try {
     const u = new URL(s);
-    return (u.protocol === 'http:' || u.protocol === 'https:') && (u.hostname === '127.0.0.1' || u.hostname === 'localhost');
+    if (u.username || u.password) return false;
+    return (u.protocol === 'http:' || u.protocol === 'https:') &&
+      (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]');
   } catch {
     return false;
   }

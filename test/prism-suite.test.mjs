@@ -1557,7 +1557,7 @@ test('v0.5.0 polish: incremental quota bridge, auto-capture uncaptured account w
     const pkgJson = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
     const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO, 'plugin', 'plugin.json'), 'utf8'));
 
-    assert.equal(pkgJson.version, '1.3.3');
+    assert.equal(pkgJson.version, '1.3.4');
     assert.equal(pluginJson.version, pkgJson.version);
     assert.ok(Array.isArray(pluginJson.suggested_prompts) && pluginJson.suggested_prompts.length <= 3);
     assert.equal(Object.keys(pkgJson.dependencies || {}).length, 0, 'Must maintain zero external runtime npm dependencies');
@@ -5939,7 +5939,7 @@ test('35. Anti-Claude v3.1.11 bundle, UIA failed-capture notice surfacing, TaskB
   assert.equal(up1, up2);
   const upObj = JSON.parse(up1).upstreams;
   assert.equal(upObj.antiClaude.baselineCommit, 'fa6a3c8');
-  assert.equal(upObj.windowsMcp.baselineCommit, '2c1c2ac');
+  assert.equal(upObj.windowsMcp.baselineCommit, 'c6ac820');
   assert.equal(upObj.agySwitch.baselineCommit, 'e290af1');
   assert.match(upObj.obsidianPrism.baselineCommit, /^[0-9a-f]{7,40}$/);
 });
@@ -6622,10 +6622,10 @@ test('ConstrainedLanguage vault diagnostics, Windows system proxy HTTP CONNECT f
   const pluginUpstream = fs.readFileSync(path.join(repoRoot, 'plugin', 'upstream.json'));
   assert.equal(Buffer.compare(rootUpstream, pluginUpstream), 0, 'upstream.json and plugin/upstream.json must be byte-identical');
   const syncedUp = JSON.parse(rootUpstream.toString('utf8')).upstreams;
-  assert.equal(syncedUp.agyPowertools.baselineCommit, '6b483d6');
-  assert.equal(syncedUp.obsidianPrism.baselineCommit, '6a8919d');
-  assert.equal(syncedUp.agyMonitor.baselineCommit, 'b609f6f');
-  assert.equal(syncedUp.playwrightMcp.baselineCommit, '24f972d');
+  assert.equal(syncedUp.agyPowertools.baselineCommit, 'ad9b083');
+  assert.equal(syncedUp.obsidianPrism.baselineCommit, '7a8f205');
+  assert.equal(syncedUp.agyMonitor.baselineCommit, '46ebc5d');
+  assert.equal(syncedUp.playwrightMcp.baselineCommit, '0b105c5');
 
   // 2. PowerShell ConstrainedLanguage policy detection & diagnostics in account-vault.mjs
   const {
@@ -7904,7 +7904,7 @@ test('42. Native sidePanelV2 right-side workbench open/collapse, 500ms+ anti-cli
   const upObj = JSON.parse(rootUp);
   assert.equal(upObj.upstreams.antiClaude.baselineTag, 'v3.1.21');
   assert.equal(upObj.upstreams.antiClaude.baselineCommit, 'fa6a3c8');
-  assert.equal(upObj.upstreams.windowsMcp.baselineCommit, '2c1c2ac');
+  assert.equal(upObj.upstreams.windowsMcp.baselineCommit, 'c6ac820');
 });
 
 test('43. Upstream highlights & overlap polish: T4 Prompt Enhancer + draft guard, 1-click branch pack, pending row pills, cache savings/P90/same-model cacheBust/cross-filter, and Pick Element + nested URL redaction', async () => {
@@ -8125,13 +8125,13 @@ test('44. Morning patrol absorption: activeAccountId live-email alignment (no do
   const pluginUp = fs.readFileSync(path.join(REPO, 'plugin', 'upstream.json'), 'utf8');
   assert.equal(rootUp, pluginUp);
   const up = JSON.parse(rootUp).upstreams;
-  assert.equal(up.agyPowertools.baselineTag, 'v2.20.0');
-  assert.equal(up.agyPowertools.baselineCommit, '6b483d6');
+  assert.equal(up.agyPowertools.baselineTag, 'v2.21.0-beta.6');
+  assert.equal(up.agyPowertools.baselineCommit, 'ad9b083');
   assert.equal(up.windowsMcp.baselineTag, 'v0.9.1');
-  assert.equal(up.windowsMcp.baselineCommit, '2c1c2ac');
+  assert.equal(up.windowsMcp.baselineCommit, 'c6ac820');
   assert.equal(up.macCodexCua.baselineCommit, '39dae07');
-  assert.equal(up.agyMonitor.baselineTag, 'v1.3.1');
-  assert.equal(up.agyMonitor.baselineCommit, 'b609f6f');
+  assert.equal(up.agyMonitor.baselineTag, 'v1.3.3');
+  assert.equal(up.agyMonitor.baselineCommit, '46ebc5d');
 });
 
 test('45. Model Hub reasoning budget floor, probeModelSpeed cap expansion, stream-starvation fallback budget recovery & stale-model 400/404 failover', async () => {
@@ -8645,8 +8645,8 @@ test('50. Upstream evening sync (Anti-Claude 9371132 + agy-powertools v2.20.0-be
   const up = JSON.parse(rootUp).upstreams;
   assert.equal(up.antiClaude.baselineTag, 'v3.1.21');
   assert.equal(up.antiClaude.baselineCommit, 'fa6a3c8');
-  assert.equal(up.agyPowertools.baselineTag, 'v2.20.0');
-  assert.equal(up.agyPowertools.baselineCommit, '6b483d6');
+  assert.equal(up.agyPowertools.baselineTag, 'v2.21.0-beta.6');
+  assert.equal(up.agyPowertools.baselineCommit, 'ad9b083');
 });
 
 test('51. Low-quota threshold countdown auto-switch & unattended post-relaunch auto-resume', async () => {
@@ -8843,8 +8843,8 @@ test('52. Daily patrol (Anti-Claude v3.1.18 / Antigravity 2.38.0 compat + agy-po
   const up = JSON.parse(rootUp).upstreams;
   assert.equal(up.antiClaude.baselineTag, 'v3.1.21');
   assert.equal(up.antiClaude.baselineCommit, 'fa6a3c8');
-  assert.equal(up.agyPowertools.baselineTag, 'v2.20.0');
-  assert.equal(up.agyPowertools.baselineCommit, '6b483d6');
+  assert.equal(up.agyPowertools.baselineTag, 'v2.21.0-beta.6');
+  assert.equal(up.agyPowertools.baselineCommit, 'ad9b083');
 });
 
 test('53. Expanded patrol absorption: one-click master toggle, turnEndFold animations, per-turn file cards (no C#), link menu i18n, read-only local Codex quota, async vault & telemetry sinceRev', async () => {
@@ -9321,10 +9321,10 @@ test('Test 56: 2026-12-05 patrol hardening — CUA untrusted XML fence escaping 
   assert.equal(Buffer.compare(rootUpBuf, plugUpBuf), 0);
   const up = JSON.parse(rootUpBuf.toString('utf8')).upstreams;
   assert.equal(up.antiClaude.baselineCommit, 'fa6a3c8');
-  assert.equal(up.agyPowertools.baselineCommit, '6b483d6');
-  assert.equal(up.obsidianPrism.baselineCommit, '6a8919d');
-  assert.equal(up.windowsMcp.baselineCommit, '2c1c2ac');
-  assert.equal(up.agyMonitor.baselineCommit, 'b609f6f');
+  assert.equal(up.agyPowertools.baselineCommit, 'ad9b083');
+  assert.equal(up.obsidianPrism.baselineCommit, '7a8f205');
+  assert.equal(up.windowsMcp.baselineCommit, 'c6ac820');
+  assert.equal(up.agyMonitor.baselineCommit, '46ebc5d');
 });
 
 test('Test 57: 2026-12-05 evening patrol — Anti-Claude v3.1.20 sidebar mount & cleanGuiEnv for VS Code/GUI openWith (#394)', async () => {
@@ -10410,11 +10410,161 @@ test('Test 68: PR #8 CUA safety, Chrome bridge, native C# & installer hardening 
   assert.match(instCs, /IsTrustedExecutableLocation\(candidates\[i\], elevated\)/);
 });
 
+test('Test 69: 2026-12-12 patrol — WSL appendWindowsPath=false cmd fallback, failed-read write protection & corrupt install lock self-heal', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-patrol-1212-'));
+  try {
+    // 1. WSL appendWindowsPath=false absolute cmd.exe resolution + 12s probe timeout
+    const { resolveWinCmdBinary, createCodexSubagentManager } = await import(
+      pathToFileURL(path.join(REPO, 'plugin', 'server', 'codex-subagent.mjs')).href
+    );
+    assert.equal(
+      resolveWinCmdBinary('linux', true, (p) => p === '/mnt/c/Windows/System32/cmd.exe'),
+      '/mnt/c/Windows/System32/cmd.exe'
+    );
+    assert.equal(resolveWinCmdBinary('linux', true, () => false), 'cmd.exe');
+    assert.equal(resolveWinCmdBinary('linux', false, () => true), '');
+    assert.equal(
+      resolveWinCmdBinary('win32', false, (p) => p === 'C:\\Windows\\System32\\cmd.exe', { SystemRoot: 'C:\\Windows' }),
+      'C:\\Windows\\System32\\cmd.exe'
+    );
 
+    // 2. Failed-read guard prevents overwriting corrupt/locked codex-subagent.json or accounts.json with defaults
+    const cxsDir = path.join(tmp, 'cxs-corrupt');
+    fs.mkdirSync(cxsDir, { recursive: true });
+    const cxsCfgPath = path.join(cxsDir, 'codex-subagent.json');
+    fs.writeFileSync(cxsCfgPath, '{ corrupt-json-not-closed', 'utf8');
+    const cxsMgr = createCodexSubagentManager({ stateDir: cxsDir, defaultRoot: tmp });
+    assert.equal(cxsMgr.getConfig().enabled, false, 'read fallback stays non-crashing');
+    assert.throws(
+      () => cxsMgr.setConfig({ enabled: true }),
+      (e) => e?.code === 'CONFIG_READ_FAILED_WRITE_BLOCKED'
+    );
+    assert.equal(fs.readFileSync(cxsCfgPath, 'utf8'), '{ corrupt-json-not-closed', 'corrupt config must not be wiped');
 
+    const accDir = path.join(tmp, 'acc-corrupt');
+    fs.mkdirSync(accDir, { recursive: true });
+    const accFile = path.join(accDir, 'accounts.json');
+    fs.writeFileSync(accFile, '{ broken-accounts-json', 'utf8');
+    const mockVault = {
+      probe: () => ({ ok: true, supported: true, backend: 'mock' }),
+      inspectActive: () => ({ exists: false }),
+      inspectSavedMany: () => ({}),
+      invalidateCache: () => {}
+    };
+    const accMgr = createAccountManager({ stateDir: accDir, homeDir: tmp, vault: mockVault });
+    assert.equal(accMgr.getStatus().accounts.length, 0);
+    assert.throws(
+      () => accMgr.setEnabled(true),
+      (e) => e?.code === 'STATE_READ_FAILED_WRITE_BLOCKED'
+    );
+    assert.equal(fs.readFileSync(accFile, 'utf8'), '{ broken-accounts-json', 'corrupt accounts.json must not be wiped on write');
 
+    // 3. install.mjs self-heals stale corrupt .install.lock files (>5s old)
+    const installSrc = fs.readFileSync(path.join(REPO, 'install.mjs'), 'utf8');
+    assert.match(installSrc, /corruptAge > 5000/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
+test('Test 70: Codex subagent persists redacted task history across manager restarts & cross-process reads', async () => {
+  const { createCodexSubagentManager } = await import('../plugin/server/codex-subagent.mjs');
+  const { EventEmitter } = await import('node:events');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-history-'));
+  try {
+    const file = path.join(tmp, 'codex-subagent-tasks.json');
+    const secret = 'sk-secret1234567890abcdef';
+    const manager = () => createCodexSubagentManager({
+      stateDir: tmp, defaultRoot: tmp,
+      probeImpl: () => ({ available: true, mode: 'native', command: 'codex' }),
+      spawnImpl() {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        queueMicrotask(() => {
+          const item = { type: 'agent_message', text: 'Result ' + secret + ' ' + 'x'.repeat(4100) };
+          child.stdout.emit('data', JSON.stringify({ type: 'item.completed', item }) + '\n');
+          child.emit('close', 0);
+        });
+        return child;
+      }
+    });
+    const a = manager();
+    a.setConfig({ enabled: true });
+    const first = await a.runTask({ prompt: 'Check ' + secret, wait: true });
+    assert.equal(first.ok, true);
+    assert.ok(first.task.output.includes(secret));
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.ok(!raw.includes(secret));
+    const history = JSON.parse(raw);
+    assert.equal(history.schema, 1);
+    assert.ok(Date.parse(history.updatedAt));
+    assert.equal(history.tasks.length, 1);
+    assert.equal(history.tasks[0].output.length, 4000);
+    assert.match(history.tasks[0].output, /REDACTED/);
+    assert.match(history.tasks[0].promptPreview, /REDACTED/);
 
+    const b = manager();
+    assert.equal(b.getStatus().tasks[0].id, first.task.id);
+    assert.equal(b.getTask(first.task.id).output, history.tasks[0].output);
+    history.tasks.push({ id: 'orphan', status: 'running', startedAt: new Date(0).toISOString() });
+    fs.writeFileSync(file, '\uFEFF' + JSON.stringify(history));
+    assert.equal(manager().getTask('orphan').status, 'interrupted');
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).tasks.find(t => t.id === 'orphan').status, 'interrupted');
 
+    const pending = a.runTask({ prompt: 'From A', wait: true });
+    const running = b.getStatus().tasks.find(t => t.status === 'running');
+    assert.ok(running);
+    const second = await pending;
+    assert.equal(b.getTask(second.task.id).status, 'completed');
+    const third = await b.runTask({ prompt: 'From B', wait: true });
+    const fourth = await a.runTask({ prompt: 'Again from A', wait: true });
+    assert.equal(a.getTask(third.task.id).status, 'completed');
+    const expected = [first.task.id, second.task.id, third.task.id, fourth.task.id, 'orphan'].sort();
+    for (const records of [b.getStatus().tasks, JSON.parse(fs.readFileSync(file, 'utf8')).tasks]) {
+      assert.deepEqual(records.map(t => t.id).sort(), expected);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
+test('Test 71: Antigravity 2.40 HTTP Hub loopback origin & Clean-Room tiered large-SQLite throttling', async () => {
+  const { isAllowedOrigin } = await import(
+    pathToFileURL(path.join(REPO, 'vendor', 'anti-claude', 'core', 'daemon.mjs')).href
+  );
+  assert.equal(isAllowedOrigin('http://127.0.0.1:45678/'), true);
+  assert.equal(isAllowedOrigin('http://[::1]:45678/'), true);
+  assert.equal(isAllowedOrigin('https://localhost:8443/'), true);
+  assert.equal(isAllowedOrigin('http://user:pass@127.0.0.1:45678/'), false);
+  assert.equal(isAllowedOrigin('https://example.com/'), false);
 
+  const serverTelPath = path.join(REPO, 'plugin', 'server', 'telemetry-analytics.mjs');
+  const vendorTelPath = path.join(REPO, 'vendor', 'anti-claude', 'core', 'telemetry-engine.mjs');
+  const serverTelSrc = fs.readFileSync(serverTelPath, 'utf8');
+  assert.equal(serverTelSrc, fs.readFileSync(vendorTelPath, 'utf8'), 'telemetry-analytics.mjs and telemetry-engine.mjs must stay byte-for-byte identical');
+
+  const { getDbSignature, resolveLargeDbLiveCooldownMs } = await import(pathToFileURL(serverTelPath).href);
+  assert.equal(resolveLargeDbLiveCooldownMs(500 * 1024), 0);
+  assert.equal(resolveLargeDbLiveCooldownMs(2 * 1024 * 1024), 3_000);
+  assert.equal(resolveLargeDbLiveCooldownMs(20 * 1024 * 1024), 8_000);
+  assert.equal(resolveLargeDbLiveCooldownMs(50 * 1024 * 1024), 15_000);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-t71-db-'));
+  try {
+    const dbPath = path.join(tmp, 'sample.db');
+    const walPath = `${dbPath}-wal`;
+    const dbBuf = Buffer.alloc(1024, 1);
+    const walBuf = Buffer.alloc(512, 2);
+    fs.writeFileSync(dbPath, dbBuf);
+    fs.writeFileSync(walPath, walBuf);
+    const sig = getDbSignature(dbPath);
+    assert.ok(sig);
+    assert.equal(sig.totalBytes, dbBuf.length + walBuf.length);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  assert.match(serverTelSrc, /withinLargeDbThrottle/);
+  assert.match(serverTelSrc, /cacheElapsedMs\s*>=\s*0/);
+  assert.match(serverTelSrc, /isTargetRunning/);
+});

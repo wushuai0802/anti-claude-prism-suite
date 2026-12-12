@@ -1355,6 +1355,7 @@ export function createAccountManager(options = {}) {
     ? Number(options.serverBootMs)
     : Math.round(Date.now() - Math.max(0, process.uptime()) * 1000);
   let lastAccountsMtimeMs = -1;
+  let lastLoadFailedSig = '';
   let localQuotaCacheSig = '';
   let localQuotaCacheResult = null;
 
@@ -1535,7 +1536,10 @@ export function createAccountManager(options = {}) {
 
   function loadState() {
     const base = defaultAccountState(stateDir);
-    if (!fs.existsSync(accountsFile)) return base;
+    if (!fs.existsSync(accountsFile)) {
+      lastLoadFailedSig = '';
+      return base;
+    }
     try {
       const st = fs.statSync(accountsFile);
       const mtimeMs = Math.round(Number(st.mtimeMs) || 0);
@@ -1544,7 +1548,11 @@ export function createAccountManager(options = {}) {
       }
       lastAccountsMtimeMs = mtimeMs;
       const parsed = JSON.parse(fs.readFileSync(accountsFile, 'utf8').replace(/^\uFEFF/, ''));
-      if (!parsed || typeof parsed !== 'object') return base;
+      if (!parsed || typeof parsed !== 'object') {
+        lastLoadFailedSig = `${Math.round(Number(st.mtimeMs) || 0)}:${Number(st.size) || 0}`;
+        return base;
+      }
+      lastLoadFailedSig = '';
       let safeExternalQuotaSource = defaultExternalQuotaSource();
       try {
         safeExternalQuotaSource = normalizeExternalQuotaSource(parsed.externalQuotaSource);
@@ -1572,11 +1580,30 @@ export function createAccountManager(options = {}) {
       }
       return merged;
     } catch {
+      try {
+        const stFail = fs.statSync(accountsFile);
+        lastLoadFailedSig = `${Math.round(Number(stFail.mtimeMs) || 0)}:${Number(stFail.size) || 0}`;
+      } catch {
+        lastLoadFailedSig = 'unreadable';
+      }
       return base;
     }
   }
 
   function saveState(nextState) {
+    if (lastLoadFailedSig && fs.existsSync(accountsFile)) {
+      let curSig = 'unreadable';
+      try {
+        const stCur = fs.statSync(accountsFile);
+        curSig = `${Math.round(Number(stCur.mtimeMs) || 0)}:${Number(stCur.size) || 0}`;
+      } catch {}
+      if (curSig === lastLoadFailedSig || lastLoadFailedSig === 'unreadable') {
+        throw Object.assign(
+          new Error('读取现有 accounts.json 失败，已中止写入以防清空已有账号记录；请先修复或备份该文件'),
+          { code: 'STATE_READ_FAILED_WRITE_BLOCKED' }
+        );
+      }
+    }
     const clean = {
       version: 1,
       enabled: Boolean(nextState.enabled),

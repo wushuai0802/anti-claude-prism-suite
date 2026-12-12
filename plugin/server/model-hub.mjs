@@ -2185,7 +2185,7 @@ export function createModelHub({
     else if (/(?:\bgpt|\bo1\b|\bo3\b|\bo4\b|codex|chatgpt|astra)/i.test(lower)) vendor = 'openai';
 
     let tier = 'T2';
-    if (/(?:opus|gpt-6\.2-astra|gpt-6-astra|gpt-5-pro|\bo1-pro\b|\bo3-pro\b|carbon|xhigh|orchestrator-g1-pro|reasoner|r1\b)/i.test(lower)) {
+    if (/(?:opus|gpt-\d+(?:\.\d+)?-astra|gpt-5-pro|\bo1-pro\b|\bo3-pro\b|carbon|xhigh|orchestrator-g1-pro|reasoner|r1\b)/i.test(lower)) {
       tier = 'T1';
     } else if (/(?:flash-lite|haiku|mini\b|nano\b|glm-.*-flash|3\.5-turbo|gpt-oss-120b|v4-pro)/i.test(lower) || /gemini-3\.8-flash/i.test(lower)) {
       tier = 'T4';

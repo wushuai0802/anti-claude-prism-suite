@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updatedAt": "2026-12-08",
+  "updatedAt": "2026-12-12",
   "principle": "Selective adoption only: inspect breaking host/credential changes first, surface useful/fun ideas for user approval, never copy-paste wholesale or import GPL-3.0 code.",
   "upstreams": {
     "antiClaude": {
@@ -36,8 +36,8 @@
       "license": "MIT",
       "absorptionPolicy": "selective-feature-ideas",
       "adoptionBoundary": "关注 Antigravity 凭据库路径变动与有趣轻量小工具/视觉创意；不照搬全盘重写与闭环强耦合逻辑。",
-      "baselineTag": "v2.20.0",
-      "baselineCommit": "6b483d6",
+      "baselineTag": "v2.21.0-beta.6",
+      "baselineCommit": "ad9b083",
       "watchedPaths": [
         "lib/credential-vault.mjs",
         "extensions/",
@@ -57,8 +57,8 @@
       "license": "GPL-3.0",
       "absorptionPolicy": "inspiration-only-no-code",
       "adoptionBoundary": "Clean-Room 红线：仅提取排版/动效交互思路供用户选择，严禁复制或移植任何 GPL-3.0 源码。",
-      "baselineTag": "v1.0.9-beta.10",
-      "baselineCommit": "6a8919d",
+      "baselineTag": "v1.1.0-beta.1",
+      "baselineCommit": "7a8f205",
       "watchedPaths": [
         "CHANGELOG.md",
         "README.md"
@@ -95,7 +95,7 @@
       "absorptionPolicy": "clean-room-cua-patterns",
       "adoptionBoundary": "Clean-Room 参考 UIA 无障碍树压缩、control_overlay 边缘指示胶囊与 control_consent 显式授权机制；严禁引入外部二进制或开启遥测，外部兼容连接须强制 ANONYMIZED_TELEMETRY=false 并排除 Shell/Registry/FileSystem/Process。",
       "baselineTag": "v0.9.1",
-      "baselineCommit": "2c1c2ac",
+      "baselineCommit": "c6ac820",
       "watchedPaths": [
         "src/",
         "manifest.json",
@@ -114,8 +114,8 @@
       "license": "Apache-2.0",
       "absorptionPolicy": "clean-room-browser-protocol",
       "adoptionBoundary": "关注 --extension 浏览器扩展桥协议与无障碍快照压缩策略；不捆绑重型浏览器驱动，若复用 Apache-2.0 代码片段须同步登记 THIRD_PARTY_NOTICES.md。",
-      "baselineTag": "v0.0.86",
-      "baselineCommit": "24f972d",
+      "baselineTag": "v0.0.87",
+      "baselineCommit": "0b105c5",
       "watchedPaths": [
         "src/",
         "cli.js",
@@ -155,8 +155,8 @@
       "license": "GPL-3.0",
       "absorptionPolicy": "inspiration-only-no-code",
       "adoptionBoundary": "Clean-Room 红线：仅参考公开遥测指标维度与图表交互创意供用户选择，严禁读取、复制或移植任何 GPL-3.0 源码。",
-      "baselineTag": "v1.3.1",
-      "baselineCommit": "b609f6f",
+      "baselineTag": "v1.3.3",
+      "baselineCommit": "46ebc5d",
       "watchedPaths": [
         "README.md",
         "README.zh-CN.md",

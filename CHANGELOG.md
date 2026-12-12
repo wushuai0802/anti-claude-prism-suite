@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.4 - 2026-12-12
+
+- **Codex 外部子代理任务历史持久化、单次中档推理覆盖与状态明细回显（[codex-subagent.mjs](plugin/server/codex-subagent.mjs) / [index.mjs](plugin/server/index.mjs) / [install.mjs](install.mjs)）**：
+  - **跨会话任务记录持久化（`codex-subagent-tasks.json`）**：落盘保存近期 24 条任务摘要并强制 `0o600` 权限，引入跨进程锁文件合并、10s 心跳租约、死进程孤儿 `interrupted` 自动收敛以及落盘前 `redactSensitiveText` 凭据脱敏与 4,000 字符截断；导出 `tasksFile` 路径并在 `cancelTask` 预刷新跨进程任务索引，重启 Antigravity 后历史记录不再归零。
+  - **加速与状态明细**：单次调用 `codex exec` 默认附带 `reasoningEffort: "medium"` 与 `disableMcp: true` 覆盖（不改磁盘 `config.toml`），缩短冷启动并规避重推理引发的 MCP 3 分钟同步超时；`prism_codex_subagent(action="status")` 输出最近任务摘要明细行并合并统计跨进程 `runningCount`。
+  - **WSL 与 Store 版探测加固（融合 `agy-powertools #518/#568` 思路）**：WSL 在 `appendWindowsPath=false` 时回退探测绝对 `cmd.exe` 路径，并将 Microsoft Store 版 Codex 探测超时放宽至 12s；`install.mjs` 自动识别并清理超过 5s 的损坏陈旧 `.install.lock`（`#475` 思路）。
+- **Antigravity 2.40 HTTP Hub 环回兼容与配置/模型中枢加固（[daemon.mjs](vendor/anti-claude/core/daemon.mjs) / [account-manager.mjs](plugin/server/account-manager.mjs) / [model-hub.mjs](plugin/server/model-hub.mjs)）**：
+  - **2.40 HTTP Hub 环回加固（吸收 `agy-powertools #591` MIT 思路）**：`isAllowedOrigin` 拒绝带 `username/password`（userinfo）的恶意 URL，同时将环回主机白名单扩展至 `[::1]`（IPv6），兼容 Antigravity 2.40 动态 HTTP Hub 端口及双栈环回。
+  - **读取失败防误覆盖与模型 ID 通配符**：`account-manager.mjs` 在 `accounts.json` / `ui-prefs.json` 读取或 JSON 解析异常时设置闭包失败标记（`lastLoadFailedSig`），拒绝对损坏配置执行写盘覆写（`#534` 思路）；`model-hub.mjs` 允许模型 ID 使用 `*` 通配符。
+- **Clean-Room 大 SQLite 实时会话分级节流与 8/8 上游基线全部归零（[telemetry-analytics.mjs](plugin/server/telemetry-analytics.mjs) / [telemetry-engine.mjs](vendor/anti-claude/core/telemetry-engine.mjs) / [upstream.json](upstream.json)）**：
+  - **实时大库 SQLite 分级冷却（严守 GPL-3.0 隔离，依 `AGY-Monitor v1.3.3` 公开说明独立编写）**：`getDbSignature` 复用已获取 `stat` 计算 `totalBytes`（零额外 I/O），新增 `resolveLargeDbLiveCooldownMs`（<1 MiB 0s / 1–16 MiB 3s / 16–48 MiB 8s / ≥48 MiB 15s）对运行中大库降低重复扫描 I/O；当会话切换为 `idle`、手动强制刷新（`force: true`）或检测到系统时钟回拨（`cacheElapsedMs < 0`）时立即绕过冷却完成终态刷新。
+  - **8/8 监控源基线全部归零与回归验证**：同步 `agy-powertools v2.21.0-beta.6@ad9b083`、`obsidian-prism v1.1.0-beta.1@7a8f205`、`AGY-Monitor v1.3.3@46ebc5d` 等全部基线（双端 `upstream.json` 字节一致）；新增 **Test 69 / Test 70 / Test 71**，全量 **71/71** 单测全绿。
+
 ## 1.3.3 - 2026-12-08
 
 - **社区全仓安全与可靠性深度加固（致谢 `@qingtianes` 贡献 PR #5 / #6 / #7 / #8，合入前已完成全量审计与细节修补）**：
