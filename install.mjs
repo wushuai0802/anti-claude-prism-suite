@@ -34,82 +34,108 @@ export function isPrismManagedRuntimeDir(runtimeDir) {
 function isTransientInstallerTempName(name) {
   return (
     name === PRISM_MANAGED_MARKER ||
+    name === '.install.lock' ||
     name.startsWith('.prism-inst-') ||
     name.startsWith('.prism-tmp-') ||
     name.startsWith('.prism-write-')
   );
 }
 
-function acquireInstallLock(stateDir) {
+export function acquireInstallLock(stateDir, { reentrant = false } = {}) {
   const resolvedState = path.resolve(stateDir);
-  if (activeInProcessStateLocks.has(resolvedState)) {
+  const lockKey = process.platform === 'win32' ? resolvedState.toLowerCase() : resolvedState;
+  if (reentrant && activeInProcessStateLocks.has(lockKey)) {
     return { release() {} };
   }
   assertSafeDirectory(resolvedState, path.dirname(resolvedState));
   const lockPath = path.join(resolvedState, '.install.lock');
+  const ownerToken = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
   let owned = false;
-  try {
-    fs.mkdirSync(resolvedState, { recursive: true, mode: 0o700 });
-    const tryCreate = () => {
-      const fd = fs.openSync(
-        lockPath,
-        fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
-        0o600
-      );
-      try {
-        fs.writeFileSync(fd, `${JSON.stringify({ pid: process.pid, ts: Date.now() })}\n`, 'utf8');
-      } finally {
-        fs.closeSync(fd);
-      }
-      owned = true;
-    };
+
+  fs.mkdirSync(resolvedState, { recursive: true, mode: 0o700 });
+  const tryCreate = () => {
+    const fd = fs.openSync(
+      lockPath,
+      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+      0o600
+    );
     try {
-      tryCreate();
-    } catch (err) {
-      if (err && err.code === 'EEXIST') {
-        let stale = false;
-        try {
-          const st = fs.lstatSync(lockPath, { throwIfNoEntry: false });
-          if (st && !st.isSymbolicLink() && st.isFile()) {
-            let parsed = null;
-            try {
-              parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-            } catch {
-              const corruptAge = Date.now() - (st.mtimeMs || 0);
-              if (corruptAge > 5000) stale = true;
-            }
-            if (parsed && typeof parsed === 'object') {
-              const age = Date.now() - (Number(parsed?.ts) || st.mtimeMs || 0);
-              if (age > 60000) {
-                stale = true;
-              } else if (Number.isInteger(parsed?.pid) && parsed.pid > 0 && parsed.pid !== process.pid) {
+      fs.writeFileSync(fd, `${JSON.stringify({ pid: process.pid, ts: Date.now(), token: ownerToken })}\n`, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    owned = true;
+  };
+
+  try {
+    tryCreate();
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
+      let stale = false;
+      try {
+        const st = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+        if (st && !st.isSymbolicLink() && st.isFile()) {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+          } catch {
+            const corruptAge = Date.now() - (st.mtimeMs || 0);
+            if (corruptAge > 5000) stale = true;
+          }
+          if (parsed && typeof parsed === 'object') {
+            if (Number.isInteger(parsed?.pid) && parsed.pid > 0) {
+              if (parsed.pid !== process.pid) {
                 try {
                   process.kill(parsed.pid, 0);
+                  // Lock owner PID is still alive -> strictly refuse concurrent install even if > 60s
                 } catch (killErr) {
                   if (killErr && killErr.code === 'ESRCH') stale = true;
                 }
               }
+            } else {
+              const age = Date.now() - (Number(parsed?.ts) || st.mtimeMs || 0);
+              if (age > 60000) stale = true;
             }
           }
-        } catch {}
-        if (stale) {
-          try {
-            fs.rmSync(lockPath, { force: true });
-            tryCreate();
-          } catch {}
+        }
+      } catch {}
+      if (stale) {
+        try {
+          fs.rmSync(lockPath, { force: true });
+          tryCreate();
+        } catch (retryErr) {
+          if (!retryErr || retryErr.code !== 'EEXIST') {
+            throw retryErr;
+          }
         }
       }
+    } else {
+      throw err;
     }
-  } catch {}
-  if (owned) {
-    activeInProcessStateLocks.add(resolvedState);
   }
+
+  if (!owned) {
+    throw Object.assign(
+      new Error(`安装目录正被另一个安装进程占用，请等待完成后重试: ${resolvedState}`),
+      { code: 'INSTALL_BUSY', lockPath }
+    );
+  }
+
+  activeInProcessStateLocks.add(lockKey);
   return {
+    lockPath,
+    token: ownerToken,
     release() {
       if (!owned) return;
       owned = false;
-      activeInProcessStateLocks.delete(resolvedState);
-      try { fs.rmSync(lockPath, { force: true }); } catch {}
+      activeInProcessStateLocks.delete(lockKey);
+      try {
+        const curRaw = fs.readFileSync(lockPath, 'utf8');
+        const curParsed = JSON.parse(curRaw);
+        if (curParsed && curParsed.token === ownerToken) {
+          fs.rmSync(lockPath, { force: true });
+        }
+      } catch {}
     }
   };
 }
@@ -485,7 +511,7 @@ export function installKernel({
     );
   }
 
-  const lock = acquireInstallLock(resolvedStateDir);
+  const lock = acquireInstallLock(resolvedStateDir, { reentrant: true });
   try {
     const installed = [];
     syncDirInPlace(resolvedSrc, runtimeDir, installed);
@@ -690,66 +716,72 @@ export function installPlugin({
     throw new Error(`Source and target plugin directories are identical: ${targetDir}`);
   }
 
-  fs.mkdirSync(path.dirname(targetDir), { recursive: true });
-  const installed = [];
-  syncDirInPlace(resolvedSrc, targetDir, installed);
+  const resolvedPlugins = path.resolve(pluginsDir);
+  const pluginLock = acquireInstallLock(resolvedPlugins, { reentrant: true });
+  try {
+    fs.mkdirSync(path.dirname(targetDir), { recursive: true });
+    const installed = [];
+    syncDirInPlace(resolvedSrc, targetDir, installed);
 
-  if (skipFileCardRule) {
-    const ruleFile = path.join(targetDir, 'rules', 'AGENTS.md');
-    try { fs.rmSync(ruleFile, { force: true }); } catch {}
-    for (let i = installed.length - 1; i >= 0; i--) {
-      if (installed[i] === ruleFile) installed.splice(i, 1);
-    }
-  }
-
-  if (skipSkills) {
-    const skillsDir = path.join(targetDir, 'skills');
-    try { fs.rmSync(skillsDir, { recursive: true, force: true }); } catch {}
-    for (let i = installed.length - 1; i >= 0; i--) {
-      if (installed[i].startsWith(`${skillsDir}${path.sep}`)) installed.splice(i, 1);
-    }
-  }
-
-  const effectiveCuaSrc = cuaSrcDir !== undefined
-    ? (cuaSrcDir ? path.resolve(cuaSrcDir) : null)
-    : (resolvedSrc === defaultPluginSrc ? path.resolve(path.join(__dirname, 'plugin-cua')) : null);
-
-  let cuaTargetDir = '';
-  const cuaInstalled = [];
-  if (effectiveCuaSrc && fs.existsSync(path.join(effectiveCuaSrc, 'plugin.json'))) {
-    cuaTargetDir = resolvePrismCuaTargetDir(pluginsDir);
-    if (path.basename(cuaTargetDir).toLowerCase() !== 'prism-cua') {
-      throw new Error(`Unsafe CUA plugin target directory: ${cuaTargetDir}`);
-    }
-    if (effectiveCuaSrc === path.resolve(cuaTargetDir)) {
-      throw new Error(`Source and target CUA plugin directories are identical: ${cuaTargetDir}`);
-    }
-    let preserveUserEnabledCua = false;
-    try {
-      const existingCuaManifest = path.join(cuaTargetDir, 'plugin.json');
-      const st = fs.lstatSync(existingCuaManifest, { throwIfNoEntry: false });
-      if (st && st.isFile() && !st.isSymbolicLink()) {
-        const prevParsed = JSON.parse(fs.readFileSync(existingCuaManifest, 'utf8'));
-        if (prevParsed && prevParsed.disabled === false) {
-          preserveUserEnabledCua = true;
-        }
+    if (skipFileCardRule) {
+      const ruleFile = path.join(targetDir, 'rules', 'AGENTS.md');
+      try { fs.rmSync(ruleFile, { force: true }); } catch {}
+      for (let i = installed.length - 1; i >= 0; i--) {
+        if (installed[i] === ruleFile) installed.splice(i, 1);
       }
-    } catch {}
-    fs.mkdirSync(path.dirname(cuaTargetDir), { recursive: true });
-    syncDirInPlace(effectiveCuaSrc, cuaTargetDir, cuaInstalled);
-    if (preserveUserEnabledCua) {
-      try {
-        const destManifestPath = path.join(cuaTargetDir, 'plugin.json');
-        const nextParsed = JSON.parse(fs.readFileSync(destManifestPath, 'utf8'));
-        nextParsed.disabled = false;
-        writeTextInPlace(destManifestPath, `${JSON.stringify(nextParsed, null, 2)}\n`, path.dirname(cuaTargetDir));
-      } catch {}
     }
-  }
 
-  return cuaTargetDir
-    ? { targetDir, installed, cuaTargetDir, cuaInstalled }
-    : { targetDir, installed };
+    if (skipSkills) {
+      const skillsDir = path.join(targetDir, 'skills');
+      try { fs.rmSync(skillsDir, { recursive: true, force: true }); } catch {}
+      for (let i = installed.length - 1; i >= 0; i--) {
+        if (installed[i].startsWith(`${skillsDir}${path.sep}`)) installed.splice(i, 1);
+      }
+    }
+
+    const effectiveCuaSrc = cuaSrcDir !== undefined
+      ? (cuaSrcDir ? path.resolve(cuaSrcDir) : null)
+      : (resolvedSrc === defaultPluginSrc ? path.resolve(path.join(__dirname, 'plugin-cua')) : null);
+
+    let cuaTargetDir = '';
+    const cuaInstalled = [];
+    if (effectiveCuaSrc && fs.existsSync(path.join(effectiveCuaSrc, 'plugin.json'))) {
+      cuaTargetDir = resolvePrismCuaTargetDir(pluginsDir);
+      if (path.basename(cuaTargetDir).toLowerCase() !== 'prism-cua') {
+        throw new Error(`Unsafe CUA plugin target directory: ${cuaTargetDir}`);
+      }
+      if (effectiveCuaSrc === path.resolve(cuaTargetDir)) {
+        throw new Error(`Source and target CUA plugin directories are identical: ${cuaTargetDir}`);
+      }
+      let preserveUserEnabledCua = false;
+      try {
+        const existingCuaManifest = path.join(cuaTargetDir, 'plugin.json');
+        const st = fs.lstatSync(existingCuaManifest, { throwIfNoEntry: false });
+        if (st && st.isFile() && !st.isSymbolicLink()) {
+          const prevParsed = JSON.parse(fs.readFileSync(existingCuaManifest, 'utf8'));
+          if (prevParsed && prevParsed.disabled === false) {
+            preserveUserEnabledCua = true;
+          }
+        }
+      } catch {}
+      fs.mkdirSync(path.dirname(cuaTargetDir), { recursive: true });
+      syncDirInPlace(effectiveCuaSrc, cuaTargetDir, cuaInstalled);
+      if (preserveUserEnabledCua) {
+        try {
+          const destManifestPath = path.join(cuaTargetDir, 'plugin.json');
+          const nextParsed = JSON.parse(fs.readFileSync(destManifestPath, 'utf8'));
+          nextParsed.disabled = false;
+          writeTextInPlace(destManifestPath, `${JSON.stringify(nextParsed, null, 2)}\n`, path.dirname(cuaTargetDir));
+        } catch {}
+      }
+    }
+
+    return cuaTargetDir
+      ? { targetDir, installed, cuaTargetDir, cuaInstalled }
+      : { targetDir, installed };
+  } finally {
+    pluginLock.release();
+  }
 }
 
 export function installAll({
@@ -789,7 +821,9 @@ export function installAll({
     ? Boolean(skipKernel)
     : (onlyExt || onlyPlugin || argv.includes('--no-kernel'));
 
-  const lock = onlyPlugin ? { release() {} } : acquireInstallLock(resolveStateDirFromUserDir(resolvedUserDir));
+  const lock = onlyPlugin
+    ? acquireInstallLock(resolvedPluginsDir)
+    : acquireInstallLock(resolveStateDirFromUserDir(resolvedUserDir));
   try {
     let kernel = null;
     if (!noKernel && fs.existsSync(path.join(kernelSrcDir, 'install.mjs'))) {

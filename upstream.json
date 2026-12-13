@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updatedAt": "2026-12-12",
+  "updatedAt": "2026-12-13",
   "principle": "Selective adoption only: inspect breaking host/credential changes first, surface useful/fun ideas for user approval, never copy-paste wholesale or import GPL-3.0 code.",
   "upstreams": {
     "antiClaude": {
@@ -9,8 +9,8 @@
       "license": "MIT",
       "absorptionPolicy": "compat-first-selective",
       "adoptionBoundary": "仅追踪 user/extensions 加载钩子、getUsageSummary/translateText 等扩展契约变化，不打包反编译核心逻辑。",
-      "baselineTag": "v3.1.21",
-      "baselineCommit": "fa6a3c8",
+      "baselineTag": "v3.1.22",
+      "baselineCommit": "e0d9107",
       "watchedPaths": [
         "core/daemon.mjs",
         "core/runtime.js",
@@ -36,8 +36,8 @@
       "license": "MIT",
       "absorptionPolicy": "selective-feature-ideas",
       "adoptionBoundary": "关注 Antigravity 凭据库路径变动与有趣轻量小工具/视觉创意；不照搬全盘重写与闭环强耦合逻辑。",
-      "baselineTag": "v2.21.0-beta.6",
-      "baselineCommit": "ad9b083",
+      "baselineTag": "v2.21.0-beta.7",
+      "baselineCommit": "7bad49e",
       "watchedPaths": [
         "lib/credential-vault.mjs",
         "extensions/",
@@ -136,7 +136,7 @@
       "absorptionPolicy": "clean-room-safety-diff-only",
       "adoptionBoundary": "仅以 Clean-Room 方式参考 safety-policy 安全拦截与动作前后增量 diff 设计思路；严禁引入 bin/ 或 native/ 下的任何预编译二进制。",
       "baselineTag": "",
-      "baselineCommit": "39dae07",
+      "baselineCommit": "04cc373",
       "watchedPaths": [
         "src/",
         "extension/",
@@ -155,8 +155,8 @@
       "license": "GPL-3.0",
       "absorptionPolicy": "inspiration-only-no-code",
       "adoptionBoundary": "Clean-Room 红线：仅参考公开遥测指标维度与图表交互创意供用户选择，严禁读取、复制或移植任何 GPL-3.0 源码。",
-      "baselineTag": "v1.3.3",
-      "baselineCommit": "46ebc5d",
+      "baselineTag": "v1.3.4",
+      "baselineCommit": "753a8de",
       "watchedPaths": [
         "README.md",
         "README.zh-CN.md",

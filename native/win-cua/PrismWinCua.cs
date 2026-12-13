@@ -17,10 +17,10 @@ using System.Windows.Automation;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Prism Win32 CUA Helper & Native Messaging Bridge")]
-[assembly: AssemblyDescription("Anti-Claude Prism Suite v1.3.4 Controlled Desktop & Browser CUA Helper")]
+[assembly: AssemblyDescription("Anti-Claude Prism Suite v1.3.5 Controlled Desktop & Browser CUA Helper")]
 [assembly: AssemblyProduct("Anti-Claude Prism Suite")]
-[assembly: AssemblyVersion("1.3.4.0")]
-[assembly: AssemblyFileVersion("1.3.4.0")]
+[assembly: AssemblyVersion("1.3.5.0")]
+[assembly: AssemblyFileVersion("1.3.5.0")]
 
 namespace AntiClaudePrismWinCua
 {
@@ -5647,6 +5647,37 @@ namespace AntiClaudePrismWinCua
                     MessageBox.Show(this, "请完整填写 Vaultwarden 地址、AI 子账号邮箱与主密码。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
+                string rawAllow = txtAllow.Text.Trim();
+                if (rawAllow.Length > 0 && rawAllow != "*")
+                {
+                    string[] allowTokens = rawAllow.Split(new char[] { ' ', '\t', '\r', '\n', ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (allowTokens.Length == 0)
+                    {
+                        MessageBox.Show(this, "域名白名单格式无效，请填写有效的域名或 URL，或留空表示允许子库内已匹配站点。", "白名单校验失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    bool hasWildcard = false;
+                    List<string> badTokens = new List<string>();
+                    foreach (string rawTok in allowTokens)
+                    {
+                        string tok = rawTok.Trim();
+                        if (tok == "*") { hasWildcard = true; break; }
+                        string withScheme = tok.Contains("://") ? tok : ("https://" + tok);
+                        Uri parsedAllow;
+                        if (!Uri.TryCreate(withScheme, UriKind.Absolute, out parsedAllow)
+                            || (parsedAllow.Scheme != "http" && parsedAllow.Scheme != "https")
+                            || !string.IsNullOrEmpty(parsedAllow.UserInfo)
+                            || string.IsNullOrEmpty(parsedAllow.Host))
+                        {
+                            badTokens.Add(tok);
+                        }
+                    }
+                    if (!hasWildcard && badTokens.Count > 0)
+                    {
+                        MessageBox.Show(this, "以下白名单条目格式无效：\n" + string.Join("、", badTokens.ToArray()) + "\n请修正后重新保存。", "白名单校验失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                }
                 string devId = JsonUtil.GetString(existing, "deviceIdentifier", "");
                 if (devId.Trim().Length == 0) devId = Guid.NewGuid().ToString();
 
@@ -5657,7 +5688,7 @@ namespace AntiClaudePrismWinCua
                 cfg["masterPassword"] = mp;
                 cfg["clientId"] = txtClientId.Text.Trim();
                 cfg["clientSecret"] = txtClientSecret.Text.Trim();
-                cfg["allowedOrigins"] = txtAllow.Text.Trim();
+                cfg["allowedOrigins"] = rawAllow;
                 cfg["deviceIdentifier"] = devId;
                 cfg["updatedAt"] = DateTime.UtcNow.ToString("o");
                 try
@@ -5710,7 +5741,7 @@ namespace AntiClaudePrismWinCua
             {
                 Dictionary<string, object> ver = new Dictionary<string, object>();
                 ver["ok"] = true;
-                ver["version"] = "1.3.4";
+                ver["version"] = "1.3.5";
                 ver["platform"] = "win32";
                 WriteJsonLine(ver);
                 return 0;

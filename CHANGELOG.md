@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.3.5 - 2026-12-13
+
+- **内置内核升级 `Anti-Claude v3.1.22`（Antigravity v2.40.0 模型选择器适配）与翻译缓存清空竞态修复（[custom.js](vendor/anti-claude/user/custom.js) / [i18n.json](vendor/anti-claude/core/i18n.json) / [daemon.mjs](vendor/anti-claude/core/daemon.mjs) / [upstream.json](upstream.json)）**：
+  - **Antigravity v2.40.0 模型菜单与插件词条适配**：识别官方新增 Fiber 属性 `emptyMessage`、`isModePresetsActive`、`showModelQuota` 避免误报漂移标记；当处于服务端模式预设（`isModePresetsActive === true`）或策略导致无可选模型且提供 `emptyMessage` 时主动让出给原生菜单；补齐 `Collapse Plugins` / `Expand Plugins` / `Plugins Options` 插件栏中文词条并同步 8/8 上游基线归零（`antiClaude v3.1.22@e0d9107`、`agyPowertools v2.21.0-beta.7@7bad49e`、`macCodexCua @04cc373`、`agyMonitor v1.3.4@753a8de`）。
+  - **修复清空思考翻译缓存时在途请求回填竞态（`agy-powertools #578` MIT 思路）**：引入 `translateCachePurgeGen` 代际屏障并导出 `clearTranslateCacheStore()`，确保清空缓存期间在途 Google / Model Hub 翻译响应完成后不再将旧结果回填进新缓存。
+- **Vaultwarden 盲注与 CUA Broker / Chrome Bridge 全链路安全加固（全仓独立总审 P1 #1–#5 + P2 #9/#13）**：
+  - **授权时序锁定与只读拦截**：[cua-broker.mjs](vendor/anti-claude/core/cua-broker.mjs) 在异步取密前后锁定并二次复核 `capturedEpoch`、`tabId`、`armedOrigin` 与 `tabUrl`，`dispatchBrowserCommand` 校验 `expectedLeaseEpoch` 防撤权/重授越权；[background.js](extensions/chrome-cua-bridge/background.js) 对非 `ARMED_INTERACTIVE` 状态独立拒绝执行 `browser_act`（`INTERACTIVE_CONSENT_REQUIRED`）。
+  - **精确/前缀 URI 规则贯穿至最终赋值前 & 清除代际屏障**：[vault-blind-broker.mjs](vendor/anti-claude/core/vault-blind-broker.mjs) 随盲注载荷透传匹配 `uriRules`，在扩展投递前及 [content-agent.js](extensions/chrome-cua-bridge/content-agent.js) 实际赋值前均校验当前 URL（`URI_RULE_MISMATCH`）；`clearMemory()` 递增 `configVersion` 阻断并发同步回写并同步清空残留来源与白名单状态。
+  - **白名单 Fail-Closed、严格账号提示与重启纪元复位**：无效非空域名白名单返回 `VAULT_ALLOWLIST_INVALID` 拒绝放宽授权（[PrismWinCua.cs](native/win-cua/PrismWinCua.cs) 保存按钮同步前置拦截），`accountHint` 严格区分零匹配（`VAULT_ACCOUNT_HINT_NO_MATCH`）与多匹配（`VAULT_ACCOUNT_HINT_AMBIGUOUS`）；新增 `brokerInstanceId` 让存活扩展识别 Broker 重启并复位旧租约纪元，同步对齐三层浏览器 `wait_for` 60s 上限。
+- **安装互斥、彻底卸载清理、跨进程取消与性能优化（全仓独立总审 P1 #6–#8 + P2 #10–#12/#14 + 重定向统一）**：
+  - **安装锁防抢占与覆盖扩展到单装**：[install.mjs](install.mjs) 为 `.install.lock` 增加 `ownerToken`、仅在持有者 PID `ESRCH` 死亡时回收、冲突直接抛 `INSTALL_BUSY`、`release()` 核对 token 防误删，并将 `--plugin-only` 及 `installPlugin` 全部纳入互斥锁。
+  - **完整卸载清单与 WSL 凭据清理对齐**：[uninstall.mjs](uninstall.mjs) 与 [PrismSuiteInstaller.cs](installer/win/PrismSuiteInstaller.cs) 补齐 `accounts.json`、`codex-subagent.json`、`codex-subagent-tasks.json`、`handoff-catalog.json`、`telemetry-ledger-v1.json` 等全部实际状态文件；JS `purgeUserData` 兼容 UTF-8 BOM 并支持 WSL 经 `cmdkey.exe` 精确清理 `prism-suite:wsl:<distro>:(account|provider):*`（C# 仅清理所选 WSL 发行版前缀），同时回传 `failedCredentials`。
+  - **跨进程取消报错、AGM 防超限防串写与零忙等**：[codex-subagent.mjs](plugin/server/codex-subagent.mjs) 与 [index.mjs](plugin/server/index.mjs) 对另一 MCP 进程持有的 `running` 任务返回 `TASK_OWNED_BY_OTHER_PROCESS`；[account-manager.mjs](plugin/server/account-manager.mjs) 新增流式 2 MB 早断读取与配置代际防切换后串写；[prism-profile.mjs](plugin/server/prism-profile.mjs) 采用 `Atomics.wait` 内核态退避消除主线程 CPU 忙等；[app.html](plugin/ui/app.html) 采用 `inFlight` + `reqSeq` 单飞 `setTimeout` 轮询防过期快照覆盖；[upstream-radar.mjs](plugin/server/upstream-radar.mjs) 为直连及回退直连路径统一逐跳 `allowedRedirectHosts` 重定向校验。
+  - **全套验证**：新增 **Test 72 / Test 73 / Test 74**（覆盖 v2.40.0 模型菜单行为分支、盲注授权竞态/URI/清除、安装锁与 `--purge` 实测等），全量 **74/74** 单测全绿，`.NET Framework 4.8 csc.exe` 双目标 0 errors / 0 warnings。
+
 ## 1.3.4 - 2026-12-12
 
 - **Codex 外部子代理任务历史持久化、单次中档推理覆盖与状态明细回显（[codex-subagent.mjs](plugin/server/codex-subagent.mjs) / [index.mjs](plugin/server/index.mjs) / [install.mjs](install.mjs)）**：

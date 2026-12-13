@@ -1557,7 +1557,7 @@ test('v0.5.0 polish: incremental quota bridge, auto-capture uncaptured account w
     const pkgJson = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
     const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO, 'plugin', 'plugin.json'), 'utf8'));
 
-    assert.equal(pkgJson.version, '1.3.4');
+    assert.equal(pkgJson.version, '1.3.5');
     assert.equal(pluginJson.version, pkgJson.version);
     assert.ok(Array.isArray(pluginJson.suggested_prompts) && pluginJson.suggested_prompts.length <= 3);
     assert.equal(Object.keys(pkgJson.dependencies || {}).length, 0, 'Must maintain zero external runtime npm dependencies');
@@ -1781,7 +1781,7 @@ test('v0.6.0 bundled Anti-Claude v3.1.9 kernel, per-pool quota recommendation ve
     assert.equal(daemonCompat.found, true);
     assert.equal(daemonCompat.compatible, true, `Bundled kernel missing hooks: ${daemonCompat.missing.join(', ')}`);
     const vendorPkg = JSON.parse(fs.readFileSync(path.join(vendorKernelDir, 'package.json'), 'utf8'));
-    assert.equal(vendorPkg.version, '3.1.21');
+    assert.equal(vendorPkg.version, '3.1.22');
 
     const sandboxStateDir = path.join(tmp, 'anti-claude');
     const sandboxUserDir = path.join(sandboxStateDir, 'user');
@@ -4618,8 +4618,8 @@ test('v0.9.3 Anti-Claude v3.1.10 compat, placeholder-masked thought translation,
   const pluginUp = fs.readFileSync(path.join(REPO, 'plugin', 'upstream.json'), 'utf8');
   assert.equal(rootUp, pluginUp, 'Root upstream.json and plugin/upstream.json must stay byte-for-byte identical');
   const parsedUp = JSON.parse(rootUp);
-  assert.equal(parsedUp.upstreams.antiClaude.baselineTag, 'v3.1.21');
-  assert.equal(parsedUp.upstreams.antiClaude.baselineCommit, 'fa6a3c8');
+  assert.equal(parsedUp.upstreams.antiClaude.baselineTag, 'v3.1.22');
+  assert.equal(parsedUp.upstreams.antiClaude.baselineCommit, 'e0d9107');
   assert.match(parsedUp.upstreams.agyPowertools.baselineTag, /^v\d+\.\d+\.\d+/);
   assert.match(parsedUp.upstreams.agyPowertools.baselineCommit, /^[0-9a-f]{7,40}$/);
 
@@ -5938,7 +5938,7 @@ test('35. Anti-Claude v3.1.11 bundle, UIA failed-capture notice surfacing, TaskB
   const up2 = fs.readFileSync(path.join(repoRoot, 'plugin', 'upstream.json'), 'utf8');
   assert.equal(up1, up2);
   const upObj = JSON.parse(up1).upstreams;
-  assert.equal(upObj.antiClaude.baselineCommit, 'fa6a3c8');
+  assert.equal(upObj.antiClaude.baselineCommit, 'e0d9107');
   assert.equal(upObj.windowsMcp.baselineCommit, 'c6ac820');
   assert.equal(upObj.agySwitch.baselineCommit, 'e290af1');
   assert.match(upObj.obsidianPrism.baselineCommit, /^[0-9a-f]{7,40}$/);
@@ -6622,9 +6622,9 @@ test('ConstrainedLanguage vault diagnostics, Windows system proxy HTTP CONNECT f
   const pluginUpstream = fs.readFileSync(path.join(repoRoot, 'plugin', 'upstream.json'));
   assert.equal(Buffer.compare(rootUpstream, pluginUpstream), 0, 'upstream.json and plugin/upstream.json must be byte-identical');
   const syncedUp = JSON.parse(rootUpstream.toString('utf8')).upstreams;
-  assert.equal(syncedUp.agyPowertools.baselineCommit, 'ad9b083');
+  assert.equal(syncedUp.agyPowertools.baselineCommit, '7bad49e');
   assert.equal(syncedUp.obsidianPrism.baselineCommit, '7a8f205');
-  assert.equal(syncedUp.agyMonitor.baselineCommit, '46ebc5d');
+  assert.equal(syncedUp.agyMonitor.baselineCommit, '753a8de');
   assert.equal(syncedUp.playwrightMcp.baselineCommit, '0b105c5');
 
   // 2. PowerShell ConstrainedLanguage policy detection & diagnostics in account-vault.mjs
@@ -7902,8 +7902,8 @@ test('42. Native sidePanelV2 right-side workbench open/collapse, 500ms+ anti-cli
   const pluginUp = fs.readFileSync(path.join(REPO, 'plugin', 'upstream.json'), 'utf8');
   assert.equal(rootUp, pluginUp);
   const upObj = JSON.parse(rootUp);
-  assert.equal(upObj.upstreams.antiClaude.baselineTag, 'v3.1.21');
-  assert.equal(upObj.upstreams.antiClaude.baselineCommit, 'fa6a3c8');
+  assert.equal(upObj.upstreams.antiClaude.baselineTag, 'v3.1.22');
+  assert.equal(upObj.upstreams.antiClaude.baselineCommit, 'e0d9107');
   assert.equal(upObj.upstreams.windowsMcp.baselineCommit, 'c6ac820');
 });
 
@@ -8125,13 +8125,13 @@ test('44. Morning patrol absorption: activeAccountId live-email alignment (no do
   const pluginUp = fs.readFileSync(path.join(REPO, 'plugin', 'upstream.json'), 'utf8');
   assert.equal(rootUp, pluginUp);
   const up = JSON.parse(rootUp).upstreams;
-  assert.equal(up.agyPowertools.baselineTag, 'v2.21.0-beta.6');
-  assert.equal(up.agyPowertools.baselineCommit, 'ad9b083');
+  assert.equal(up.agyPowertools.baselineTag, 'v2.21.0-beta.7');
+  assert.equal(up.agyPowertools.baselineCommit, '7bad49e');
   assert.equal(up.windowsMcp.baselineTag, 'v0.9.1');
   assert.equal(up.windowsMcp.baselineCommit, 'c6ac820');
-  assert.equal(up.macCodexCua.baselineCommit, '39dae07');
-  assert.equal(up.agyMonitor.baselineTag, 'v1.3.3');
-  assert.equal(up.agyMonitor.baselineCommit, '46ebc5d');
+  assert.equal(up.macCodexCua.baselineCommit, '04cc373');
+  assert.equal(up.agyMonitor.baselineTag, 'v1.3.4');
+  assert.equal(up.agyMonitor.baselineCommit, '753a8de');
 });
 
 test('45. Model Hub reasoning budget floor, probeModelSpeed cap expansion, stream-starvation fallback budget recovery & stale-model 400/404 failover', async () => {
@@ -8643,10 +8643,10 @@ test('50. Upstream evening sync (Anti-Claude 9371132 + agy-powertools v2.20.0-be
   const pluginUp = fs.readFileSync(path.join(REPO, 'plugin', 'upstream.json'), 'utf8');
   assert.equal(rootUp, pluginUp);
   const up = JSON.parse(rootUp).upstreams;
-  assert.equal(up.antiClaude.baselineTag, 'v3.1.21');
-  assert.equal(up.antiClaude.baselineCommit, 'fa6a3c8');
-  assert.equal(up.agyPowertools.baselineTag, 'v2.21.0-beta.6');
-  assert.equal(up.agyPowertools.baselineCommit, 'ad9b083');
+  assert.equal(up.antiClaude.baselineTag, 'v3.1.22');
+  assert.equal(up.antiClaude.baselineCommit, 'e0d9107');
+  assert.equal(up.agyPowertools.baselineTag, 'v2.21.0-beta.7');
+  assert.equal(up.agyPowertools.baselineCommit, '7bad49e');
 });
 
 test('51. Low-quota threshold countdown auto-switch & unattended post-relaunch auto-resume', async () => {
@@ -8841,10 +8841,10 @@ test('52. Daily patrol (Anti-Claude v3.1.18 / Antigravity 2.38.0 compat + agy-po
   const pluginUp = fs.readFileSync(path.join(REPO, 'plugin', 'upstream.json'), 'utf8');
   assert.equal(rootUp, pluginUp);
   const up = JSON.parse(rootUp).upstreams;
-  assert.equal(up.antiClaude.baselineTag, 'v3.1.21');
-  assert.equal(up.antiClaude.baselineCommit, 'fa6a3c8');
-  assert.equal(up.agyPowertools.baselineTag, 'v2.21.0-beta.6');
-  assert.equal(up.agyPowertools.baselineCommit, 'ad9b083');
+  assert.equal(up.antiClaude.baselineTag, 'v3.1.22');
+  assert.equal(up.antiClaude.baselineCommit, 'e0d9107');
+  assert.equal(up.agyPowertools.baselineTag, 'v2.21.0-beta.7');
+  assert.equal(up.agyPowertools.baselineCommit, '7bad49e');
 });
 
 test('53. Expanded patrol absorption: one-click master toggle, turnEndFold animations, per-turn file cards (no C#), link menu i18n, read-only local Codex quota, async vault & telemetry sinceRev', async () => {
@@ -9235,7 +9235,7 @@ test('Test 55: Anti-Claude v3.1.19 audit hardening, Dec-2026 pricing catalog, an
   const customJs = fs.readFileSync(path.join(REPO, 'vendor', 'anti-claude', 'user', 'custom.js'), 'utf8');
   const customCss = fs.readFileSync(path.join(REPO, 'vendor', 'anti-claude', 'user', 'custom.css'), 'utf8');
   const acPkg = JSON.parse(fs.readFileSync(path.join(REPO, 'vendor', 'anti-claude', 'package.json'), 'utf8'));
-  assert.equal(acPkg.version, '3.1.21');
+  assert.equal(acPkg.version, '3.1.22');
   assert.match(runtimeJs, /function restoreSwarmFrameTheme\(/);
   assert.match(customJs, /let quotaAccountGen = 0;/);
   assert.match(customJs, /cached\.textLen === textLen/);
@@ -9320,18 +9320,18 @@ test('Test 56: 2026-12-05 patrol hardening — CUA untrusted XML fence escaping 
   const plugUpBuf = fs.readFileSync(path.join(REPO, 'plugin', 'upstream.json'));
   assert.equal(Buffer.compare(rootUpBuf, plugUpBuf), 0);
   const up = JSON.parse(rootUpBuf.toString('utf8')).upstreams;
-  assert.equal(up.antiClaude.baselineCommit, 'fa6a3c8');
-  assert.equal(up.agyPowertools.baselineCommit, 'ad9b083');
+  assert.equal(up.antiClaude.baselineCommit, 'e0d9107');
+  assert.equal(up.agyPowertools.baselineCommit, '7bad49e');
   assert.equal(up.obsidianPrism.baselineCommit, '7a8f205');
   assert.equal(up.windowsMcp.baselineCommit, 'c6ac820');
-  assert.equal(up.agyMonitor.baselineCommit, '46ebc5d');
+  assert.equal(up.agyMonitor.baselineCommit, '753a8de');
 });
 
 test('Test 57: 2026-12-05 evening patrol — Anti-Claude v3.1.20 sidebar mount & cleanGuiEnv for VS Code/GUI openWith (#394)', async () => {
   // 1. Anti-Claude v3.1.20: mount Projects directly inside sidebar-navigation-items below Automations + plugins-button dismissal
   const customJs = fs.readFileSync(path.join(REPO, 'vendor', 'anti-claude', 'user', 'custom.js'), 'utf8');
   const acPkg = JSON.parse(fs.readFileSync(path.join(REPO, 'vendor', 'anti-claude', 'package.json'), 'utf8'));
-  assert.equal(acPkg.version, '3.1.21');
+  assert.equal(acPkg.version, '3.1.22');
   assert.match(customJs, /autoBtn\.closest\('\[data-testid="sidebar-navigation-items"\]'\)/);
   assert.match(customJs, /\[data-testid="plugins-button"\], \[data-testid="plugin-sidebar-mcp-app-item"\]/);
   assert.match(customJs, /drawer\.parentElement !== navBtn\.parentElement \|\| drawer\.previousElementSibling !== navBtn/);
@@ -9917,7 +9917,7 @@ test('Test 64: 2026-12-08 evening patrol — Anti-Claude v3.1.21 (Antigravity v2
   const accMgrJs = fs.readFileSync(path.join(REPO, 'plugin', 'server', 'account-manager.mjs'), 'utf8');
 
   // 1. Anti-Claude v3.1.21 kernel version & Antigravity v2.39.0 Settings Search / BYOK / Fork / Sidebar compat
-  assert.equal(pkg.version, '3.1.21');
+  assert.equal(pkg.version, '3.1.22');
   assert.match(customCss, /settings-search-input/);
   assert.match(customCss, /:not\(\[data-ag-settings-searching="1"\]\)/);
   assert.match(customCss, /\.ag-qp-byok-note,\s*\.ag-ov-byok-note/);
@@ -10567,4 +10567,559 @@ test('Test 71: Antigravity 2.40 HTTP Hub loopback origin & Clean-Room tiered lar
   assert.match(serverTelSrc, /withinLargeDbThrottle/);
   assert.match(serverTelSrc, /cacheElapsedMs\s*>=\s*0/);
   assert.match(serverTelSrc, /isTargetRunning/);
+});
+
+test('Test 72: 2026-12-13 patrol — Anti-Claude v3.1.22 (Antigravity v2.40.0 model selector compat) & in-flight translation purge guard (#578)', async () => {
+  // 1. Anti-Claude v3.1.22 kernel version, plugin menu i18n, and v2.40.0 model selector props/guards
+  const acPkg = JSON.parse(fs.readFileSync(path.join(REPO, 'vendor', 'anti-claude', 'package.json'), 'utf8'));
+  assert.equal(acPkg.version, '3.1.22');
+
+  const i18nJson = JSON.parse(fs.readFileSync(path.join(REPO, 'vendor', 'anti-claude', 'core', 'i18n.json'), 'utf8'));
+  assert.equal(i18nJson['Collapse Plugins'], '折叠插件');
+  assert.equal(i18nJson['Expand Plugins'], '展开插件');
+  assert.equal(i18nJson['Plugins Options'], '插件选项');
+
+  const customJs = fs.readFileSync(path.join(REPO, 'vendor', 'anti-claude', 'user', 'custom.js'), 'utf8');
+  for (const key of ['emptyMessage', 'isModePresetsActive', 'showModelQuota']) {
+    assert.ok(customJs.includes(`'${key}'`), `custom.js KNOWN_MODEL_API_KEYS missing ${key}`);
+  }
+  assert.match(customJs, /api\.isModePresetsActive === true\)\s*gaps\.hard\.push\('modePresets'\)/);
+  assert.match(customJs, /gaps\.hard\.push\('emptyMessage'\)/);
+
+  // 1b. Suggestion A: execute extracted real v2.40.0 nativeModelMenuGaps / shouldDeferToNativeModelMenu branches
+  const vmMod = await import('node:vm');
+  const startMark = 'const KNOWN_MODEL_API_KEYS = new Set([';
+  const endMark = 'function formatProjectComposerModelParts(api)';
+  const sIdx = customJs.indexOf(startMark);
+  const eIdx = customJs.indexOf(endMark, sIdx);
+  assert.ok(sIdx > 0 && eIdx > sIdx, 'failed to locate v2.40 model menu guard block');
+  const guardSnippet = customJs.slice(sIdx, eIdx);
+  const ctxSandbox = {
+    ctx: { config: { modules: { customCss: true } } },
+    Date,
+    Set,
+    Array,
+    Object,
+    String,
+    Boolean
+  };
+  vmMod.runInNewContext(
+    `${guardSnippet}\nthis.__testNativeModelMenuGaps = nativeModelMenuGaps;\nthis.__testShouldDefer = shouldDeferToNativeModelMenu;`,
+    ctxSandbox
+  );
+  const mockTrigger = { matches: (sel) => sel === 'button[data-testid="model-selector-trigger"]' };
+
+  const normalApi = {
+    modelOptions: [{ label: 'Gemini 4 Neon High' }],
+    customModels: [],
+    isModelListLoading: false,
+    emptyMessage: 'No models available',
+    isModePresetsActive: false,
+    showModelQuota: true
+  };
+  const normalGaps = ctxSandbox.__testNativeModelMenuGaps(normalApi);
+  assert.deepEqual([...normalGaps.hard], []);
+  assert.deepEqual([...normalGaps.soft], []);
+  assert.equal(ctxSandbox.__testShouldDefer(null, mockTrigger, normalApi), false);
+
+  const presetsApi = { ...normalApi, isModePresetsActive: true };
+  assert.deepEqual([...ctxSandbox.__testNativeModelMenuGaps(presetsApi).hard], ['modePresets']);
+  assert.equal(ctxSandbox.__testShouldDefer(null, mockTrigger, presetsApi), true);
+
+  const emptyPolicyApi = {
+    modelOptions: [],
+    customModels: [],
+    isModelListLoading: false,
+    emptyMessage: 'No models available under current policy',
+    isModePresetsActive: false,
+    showModelQuota: true
+  };
+  assert.deepEqual([...ctxSandbox.__testNativeModelMenuGaps(emptyPolicyApi).hard], ['emptyMessage']);
+  assert.equal(ctxSandbox.__testShouldDefer(null, mockTrigger, emptyPolicyApi), true);
+
+  // 2. Clean-Room #578: clearTranslateCacheStore() prevents in-flight requests from repopulating purged cache
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-t72-tr-purge-'));
+  try {
+    const daemonUrl = pathToFileURL(path.join(REPO, 'vendor', 'anti-claude', 'core', 'daemon.mjs')).href;
+    const probeScript = `
+      import assert from 'node:assert/strict';
+      const { translateThoughtText, clearTranslateCacheStore } = await import(${JSON.stringify(daemonUrl)});
+      clearTranslateCacheStore();
+      let releaseFirst = null;
+      const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+      let fetchCalls = 0;
+      const sampleText = 'Analyzing the Antigravity 2.40.0 model selector transitions and quota presets cleanly.';
+      const fetchFn = async () => {
+        fetchCalls += 1;
+        const callIndex = fetchCalls;
+        if (callIndex === 1) await firstGate;
+        return {
+          ok: true,
+          json: async () => [[[\`\u7b2c\${callIndex}\u7248\u8bd1\u6587\`, sampleText, null, null, 1]]]
+        };
+      };
+      const firstPromise = translateThoughtText(sampleText, 'zh-CN', { fetchFn });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(fetchCalls, 1);
+      clearTranslateCacheStore();
+      releaseFirst();
+      const firstRes = await firstPromise;
+      assert.equal(firstRes.ok, true);
+      assert.equal(firstRes.translated, '\u7b2c1\u7248\u8bd1\u6587');
+      const secondRes = await translateThoughtText(sampleText, 'zh-CN', { fetchFn });
+      assert.equal(secondRes.ok, true);
+      assert.notEqual(secondRes.cached, true);
+      assert.equal(fetchCalls, 2);
+      assert.equal(secondRes.translated, '\u7b2c2\u7248\u8bd1\u6587');
+      clearTranslateCacheStore();
+    `;
+    execFileSync(process.execPath, ['--input-type=module', '-e', probeScript], {
+      cwd: REPO,
+      env: { ...process.env, HOME: tmp, USERPROFILE: tmp },
+      encoding: 'utf8'
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Test 73: Total audit P1/P2 Vault & CUA fixes (#1 consent epoch race, #2 uriRules recheck, #3 clearMemory barrier, #4 fail-closed allowlist, #5 strict hint, #9 brokerInstanceId, #13 60s wait alignment)', async () => {
+  const {
+    deriveBitwardenMasterKey,
+    stretchMasterKey,
+    encryptBitwardenEncBytesForTest,
+    createVaultBlindBroker
+  } = await import(pathToFileURL(path.join(REPO, 'vendor', 'anti-claude', 'core', 'vault-blind-broker.mjs')).href);
+  const { createCuaBroker } = await import(
+    pathToFileURL(path.join(REPO, 'vendor', 'anti-claude', 'core', 'cua-broker.mjs')).href
+  );
+
+  const aiEmail = 'auditbot@example.test';
+  const aiMasterPw = 'AuditVaultMaster#2026!';
+  const kdfIter = 10000;
+  const mk = deriveBitwardenMasterKey({ password: aiMasterPw, email: aiEmail, kdf: 0, kdfIterations: kdfIter });
+  const stretched = stretchMasterKey(mk);
+  const symKey = Buffer.alloc(64, 0x33);
+  const encProfileKey = encryptBitwardenEncBytesForTest(symKey, stretched.fullKey64);
+  const encStr = (plain) => encryptBitwardenEncBytesForTest(Buffer.from(plain, 'utf8'), symKey);
+
+  const syncPayload = {
+    profile: { key: encProfileKey, organizations: [] },
+    ciphers: [
+      {
+        id: 'c-prod',
+        type: 1,
+        deletedDate: null,
+        name: encStr('Prod Account'),
+        login: {
+          username: encStr('prod@example.test'),
+          password: encStr('ProdPass#999'),
+          totp: encStr(''),
+          uris: [{ uri: encStr('https://portal.example.test/login'), match: 3 }]
+        }
+      },
+      {
+        id: 'c-test',
+        type: 1,
+        deletedDate: null,
+        name: encStr('Test Account'),
+        login: {
+          username: encStr('test@example.test'),
+          password: encStr('TestPass#111'),
+          totp: encStr(''),
+          uris: [{ uri: encStr('https://portal.example.test/login'), match: 3 }]
+        }
+      }
+    ]
+  };
+
+  let holdSyncGate = null;
+  const buildFetch = () => async (url) => {
+    const u = String(url);
+    if (u.endsWith('/identity/accounts/prelogin')) {
+      return new Response(JSON.stringify({ kdf: 0, kdfIterations: kdfIter }), { status: 200 });
+    }
+    if (u.endsWith('/identity/connect/token')) {
+      return new Response(JSON.stringify({ access_token: 'tok-audit' }), { status: 200 });
+    }
+    if (u.includes('/api/sync')) {
+      if (holdSyncGate) await holdSyncGate();
+      return new Response(JSON.stringify(syncPayload), { status: 200 });
+    }
+    return new Response('404', { status: 404 });
+  };
+
+  // #3 clearMemory invalidates in-flight sync and clears configuredServerOrigin
+  let releaseSyncWait = null;
+  holdSyncGate = () => new Promise((resolve) => { releaseSyncWait = resolve; });
+  const vbClear = createVaultBlindBroker({
+    fetchFn: buildFetch(),
+    configLoader: async () => ({
+      enabled: true,
+      serverUrl: 'https://vault.example.test',
+      email: aiEmail,
+      masterPassword: aiMasterPw
+    })
+  });
+  const pendingSync = vbClear.ensureSynced({ force: true });
+  await new Promise((r) => setTimeout(r, 25));
+  vbClear.clearMemory();
+  releaseSyncWait();
+  const staleRes = await pendingSync;
+  assert.equal(staleRes.stale, true);
+  const stAfterClear = vbClear.getPublicStatus();
+  assert.equal(stAfterClear.configured, false);
+  assert.equal(stAfterClear.serverOrigin, null);
+  assert.equal(stAfterClear.itemCount, 0);
+  holdSyncGate = null;
+
+  // #4 invalid non-empty allowlist must fail closed instead of wildcarding all vault sites
+  const vbBadAllow = createVaultBlindBroker({
+    fetchFn: buildFetch(),
+    configLoader: async () => ({
+      enabled: true,
+      serverUrl: 'https://vault.example.test',
+      email: aiEmail,
+      masterPassword: aiMasterPw,
+      allowedOrigins: ':::invalid-allowlist;;;'
+    })
+  });
+  await assert.rejects(
+    vbBadAllow.resolveBlindFillMaterial('https://portal.example.test/login'),
+    (e) => e?.code === 'VAULT_ALLOWLIST_INVALID'
+  );
+  assert.equal(vbBadAllow.getPublicStatus().allowlistInvalid, true);
+
+  // #5 strict accountHint matching & #2 uriRules attachment
+  const vbStrict = createVaultBlindBroker({
+    fetchFn: buildFetch(),
+    configLoader: async () => ({
+      enabled: true,
+      serverUrl: 'https://vault.example.test',
+      email: aiEmail,
+      masterPassword: aiMasterPw
+    })
+  });
+  await assert.rejects(
+    vbStrict.resolveBlindFillMaterial('https://portal.example.test/login', { accountHintFilter: 'nonexistent-acct' }),
+    (e) => e?.code === 'VAULT_ACCOUNT_HINT_NO_MATCH'
+  );
+  await assert.rejects(
+    vbStrict.resolveBlindFillMaterial('https://portal.example.test/login', { accountHintFilter: 'example.test' }),
+    (e) => e?.code === 'VAULT_ACCOUNT_HINT_AMBIGUOUS'
+  );
+  const prodMat = await vbStrict.resolveBlindFillMaterial('https://portal.example.test/login', {
+    accountHintFilter: 'prod@example.test'
+  });
+  assert.equal(prodMat.username, 'prod@example.test');
+  assert.equal(prodMat.uriRules.length, 1);
+  assert.equal(prodMat.uriRules[0].matchMode, 3);
+  assert.equal(prodMat.uriRules[0].fullUri, 'https://portal.example.test/login');
+
+  // #1 CUA Broker re-verifies leaseEpoch after async vault lookup + #9 distinct brokerInstanceId
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-t73-cua-'));
+  let broker1 = null;
+  let broker2 = null;
+  try {
+    const suiteDir = path.join(tmp, 'suite');
+    fs.mkdirSync(suiteDir, { recursive: true });
+    let actGateRelease = null;
+    holdSyncGate = () => new Promise((resolve) => { actGateRelease = resolve; });
+    broker1 = createCuaBroker({
+      allowNonWin32ForTest: true,
+      autopilot: true,
+      homeDir: tmp,
+      prismSuiteDir: suiteDir,
+      wslAdapterIp: null,
+      vaultFetchFn: buildFetch(),
+      vaultConfigLoader: async () => ({
+        enabled: true,
+        serverUrl: 'https://vault.example.test',
+        email: aiEmail,
+        masterPassword: aiMasterPw
+      }),
+      mockWorkerRunner: async () => ({ ok: true, windows: [] })
+    });
+    const started1 = await broker1.start();
+    const hdr1 = { 'Content-Type': 'application/json', Authorization: `Bearer ${started1.token}` };
+    await fetch(`${started1.endpoints[0]}/v1/nm-push`, {
+      method: 'POST',
+      headers: hdr1,
+      body: JSON.stringify({
+        type: 'sync_armed_tabs',
+        autopilotAllTabs: true,
+        armedTabs: [
+          { tabId: 88, id: 88, active: true, auto: true, title: 'Portal', url: 'https://portal.example.test/login', origin: 'https://portal.example.test' }
+        ]
+      })
+    });
+
+    const actPromise = fetch(`${started1.endpoints[0]}/v1/cua`, {
+      method: 'POST',
+      headers: hdr1,
+      body: JSON.stringify({
+        action: 'browser_act',
+        payload: {
+          tabId: 88,
+          step: {
+            op: 'vault_fill_and_submit',
+            accountHint: 'prod@example.test',
+            usernameRef: '@e1',
+            passwordRef: '@e2',
+            submitRef: '@e3'
+          }
+        }
+      })
+    });
+    // Wait until async vault sync pauses inside handleBrowserAct
+    for (let i = 0; i < 40 && !actGateRelease; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(actGateRelease, 'expected vault sync gate inside handleBrowserAct');
+
+    // Toggle autopilot off and back on -> increments leaseEpoch while old fill request is awaiting vault!
+    await fetch(`${started1.endpoints[0]}/v1/cua`, {
+      method: 'POST',
+      headers: hdr1,
+      body: JSON.stringify({ action: 'set_autopilot', payload: { autopilot: false } })
+    });
+    await fetch(`${started1.endpoints[0]}/v1/cua`, {
+      method: 'POST',
+      headers: hdr1,
+      body: JSON.stringify({ action: 'set_autopilot', payload: { autopilot: true } })
+    });
+    actGateRelease();
+    const actRespJson = await (await actPromise).json();
+    assert.equal(actRespJson.ok, false);
+    assert.equal(actRespJson.code, 'STALE_LEASE_EPOCH');
+
+    const st1 = await (await fetch(`${started1.endpoints[0]}/v1/cua`, {
+      method: 'POST',
+      headers: hdr1,
+      body: JSON.stringify({ action: 'status', payload: {} })
+    })).json();
+    broker2 = createCuaBroker({
+      allowNonWin32ForTest: true,
+      autopilot: true,
+      homeDir: tmp,
+      prismSuiteDir: suiteDir,
+      wslAdapterIp: null,
+      mockWorkerRunner: async () => ({ ok: true, windows: [] })
+    });
+    const started2 = await broker2.start();
+    const st2 = await (await fetch(`${started2.endpoints[0]}/v1/cua`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${started2.token}` },
+      body: JSON.stringify({ action: 'status', payload: {} })
+    })).json();
+    assert.ok(st1.brokerInstanceId && st2.brokerInstanceId);
+    assert.notEqual(st1.brokerInstanceId, st2.brokerInstanceId);
+  } finally {
+    if (broker1) try { await broker1.stop(); } catch {}
+    if (broker2) try { await broker2.stop(); } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  // #1 #2 #9 #13 structural & rule checks across background.js, content-agent.js, cua-broker.mjs, PrismWinCua.cs
+  const bgSrc = fs.readFileSync(path.join(REPO, 'extensions', 'chrome-cua-bridge', 'background.js'), 'utf8');
+  const agentSrc = fs.readFileSync(path.join(REPO, 'extensions', 'chrome-cua-bridge', 'content-agent.js'), 'utf8');
+  const cuaBrokerSrc = fs.readFileSync(path.join(REPO, 'vendor', 'anti-claude', 'core', 'cua-broker.mjs'), 'utf8');
+  const winCuaCs = fs.readFileSync(path.join(REPO, 'native', 'win-cua', 'PrismWinCua.cs'), 'utf8');
+  assert.match(bgSrc, /INTERACTIVE_CONSENT_REQUIRED/);
+  assert.match(bgSrc, /URI_RULE_MISMATCH/);
+  assert.match(bgSrc, /currentBrokerInstanceId/);
+  assert.match(agentSrc, /URI_RULE_MISMATCH/);
+  assert.match(agentSrc, /Math\.max\(50,\s*Math\.min\(60000/);
+  assert.match(cuaBrokerSrc, /Math\.min\(65000,/);
+  assert.match(winCuaCs, /白名单校验失败/);
+});
+
+test('Test 74: Total audit P1/P2 install/uninstall/subagent/AGM/radar fixes (#6 lock, #7 purge + Sugg C, #8 cross-proc cancel, #10 stream bound, #11 source gen, #12 non-spin, #14 poll seq, Sugg B direct redirect)', async () => {
+  const { acquireInstallLock } = await import(pathToFileURL(path.join(REPO, 'install.mjs')).href);
+  const { purgeUserData } = await import(pathToFileURL(path.join(REPO, 'uninstall.mjs')).href);
+  const { createCodexSubagentManager } = await import(pathToFileURL(path.join(REPO, 'plugin', 'server', 'codex-subagent.mjs')).href);
+  const { createAccountManager } = await import(pathToFileURL(path.join(REPO, 'plugin', 'server', 'account-manager.mjs')).href);
+  const { fetchWithSystemProxyFallback } = await import(pathToFileURL(path.join(REPO, 'plugin', 'server', 'upstream-radar.mjs')).href);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-t74-audit-'));
+  try {
+    // #6 Install mutex refuses concurrent holder even when lock file is >60s old if PID is alive, and protects new owner token
+    const lockDir = path.join(tmp, 'lock-state');
+    const lock1 = acquireInstallLock(lockDir);
+    fs.writeFileSync(
+      lock1.lockPath,
+      JSON.stringify({ pid: process.ppid || process.pid, ts: Date.now() - 120_000, token: 'foreign-alive-token' }),
+      'utf8'
+    );
+    assert.throws(() => acquireInstallLock(lockDir), (e) => e?.code === 'INSTALL_BUSY');
+    lock1.release(); // Must NOT unlink because lock token belongs to another owner!
+    assert.equal(fs.existsSync(lock1.lockPath), true);
+
+    // #7 + Suggestion C: purgeUserData cleans real runtime state files, handles BOM & WSL namespaces, preserves unrelated files
+    const userDir = path.join(tmp, 'user-host', 'anti-claude', 'user');
+    const stateDir = path.join(tmp, 'user-host', 'anti-claude');
+    const suiteDir = path.join(tmp, 'user-host', 'prism-suite');
+    fs.mkdirSync(userDir, { recursive: true });
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(suiteDir, { recursive: true });
+    const managedFiles = [
+      'accounts.json',
+      'codex-subagent.json',
+      'codex-subagent-tasks.json',
+      'handoff-catalog.json',
+      'handoff-snapshot.json',
+      'telemetry-ledger-v1.json',
+      'github-etag-cache.json',
+      'upstream-cache.json',
+      'install-mode.json',
+      'prism-profile.json'
+    ];
+    for (const f of managedFiles) {
+      fs.writeFileSync(path.join(suiteDir, f), '{}', 'utf8');
+    }
+    fs.writeFileSync(
+      path.join(suiteDir, 'accounts.json'),
+      '\uFEFF' + JSON.stringify({ accounts: [{ id: 'acc01' }] }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(suiteDir, 'prism-profile.json'),
+      JSON.stringify({ providers: [{ id: 'prov01' }] }),
+      'utf8'
+    );
+    const keepFile = path.join(suiteDir, 'custom-user-notes.txt');
+    fs.writeFileSync(keepFile, 'keep me intact', 'utf8');
+
+    const deletedTargets = [];
+    const purgeRes = purgeUserData({
+      userDir,
+      stateDir,
+      purgeOsCredentials: true,
+      isWsl: true,
+      wslDistro: 'Ubuntu-24.04',
+      deleteCredential: (t) => {
+        deletedTargets.push(t);
+        return true;
+      }
+    });
+    for (const f of managedFiles) {
+      assert.equal(fs.existsSync(path.join(suiteDir, f)), false, `${f} should be deleted on purge`);
+    }
+    assert.equal(fs.existsSync(keepFile), true, 'Unrelated user file in suiteDir must survive purge');
+    assert.ok(deletedTargets.includes('prism-suite:wsl:Ubuntu-24.04:account:acc01'));
+    assert.ok(deletedTargets.includes('prism-suite:wsl:Ubuntu-24.04:provider:prov01'));
+    assert.equal(purgeRes.failedCredentials.length, 0);
+
+    const csInstaller = fs.readFileSync(path.join(REPO, 'installer', 'win', 'PrismSuiteInstaller.cs'), 'utf8');
+    for (const reqFile of ['accounts.json', 'codex-subagent-tasks.json', 'handoff-catalog.json', 'telemetry-ledger-v1.json']) {
+      assert.ok(csInstaller.includes(`"${reqFile}"`), `PrismSuiteInstaller.cs PurgeUserDataFileNames missing ${reqFile}`);
+    }
+    assert.match(csInstaller, /prism-suite:wsl:/);
+
+    // #8 Cross-process running task cancel returns TASK_OWNED_BY_OTHER_PROCESS instead of alreadyFinished:true
+    const cdxDir = path.join(tmp, 'cdx-state');
+    fs.mkdirSync(cdxDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cdxDir, 'codex-subagent-tasks.json'),
+      JSON.stringify({
+        schema: 1,
+        updatedAt: new Date().toISOString(),
+        tasks: [
+          {
+            id: 'cdx-other-proc',
+            status: 'running',
+            permission: 'read-only',
+            cwd: REPO,
+            promptPreview: 'Other MCP task',
+            startedAt: new Date().toISOString(),
+            lastActiveAt: new Date().toISOString()
+          }
+        ]
+      }),
+      'utf8'
+    );
+    const cdxMgr = createCodexSubagentManager({
+      stateDir: cdxDir,
+      defaultRoot: tmp,
+      probeImpl: () => ({ available: true, mode: 'native', command: 'codex' })
+    });
+    const cancelOther = cdxMgr.cancelTask('cdx-other-proc');
+    assert.equal(cancelOther.ok, false);
+    assert.equal(cancelOther.code, 'TASK_OWNED_BY_OTHER_PROCESS');
+
+    // #10 AGM streaming >2MB early abort + #11 source config change discards stale response
+    const agmDir = path.join(tmp, 'agm-state');
+    let readerCancelled = false;
+    let releaseAgmFetch = null;
+    const accMgr = createAccountManager({
+      homeDir: tmp,
+      stateDir: agmDir,
+      disableLocalQuotaScan: true,
+      externalQuotaSecretStore: { getSecret: () => '', setSecret: () => {}, deleteSecret: () => {} },
+      externalQuotaFetch: async () => {
+        const stream = new ReadableStream({
+          pull(controller) {
+            controller.enqueue(new Uint8Array(600_000));
+          },
+          cancel() {
+            readerCancelled = true;
+          }
+        });
+        return new Response(stream, { status: 200 });
+      }
+    });
+    accMgr.configureExternalQuotaSource({ enabled: true, baseUrl: 'http://127.0.0.1:8045' });
+    const bigRes = await accMgr.syncExternalQuotaSource({ force: true });
+    assert.equal(bigRes.ok, false);
+    assert.match(bigRes.error, /2MB/);
+    assert.equal(readerCancelled, true);
+
+    const accMgrGen = createAccountManager({
+      homeDir: tmp,
+      stateDir: path.join(tmp, 'agm-gen-state'),
+      disableLocalQuotaScan: true,
+      externalQuotaSecretStore: { getSecret: () => '', setSecret: () => {}, deleteSecret: () => {} },
+      externalQuotaFetch: async () => {
+        await new Promise((resolve) => { releaseAgmFetch = resolve; });
+        return new Response(JSON.stringify({ accounts: [] }), { status: 200 });
+      }
+    });
+    accMgrGen.configureExternalQuotaSource({ enabled: true, baseUrl: 'http://127.0.0.1:8045' });
+    const oldSyncPromise = accMgrGen.syncExternalQuotaSource({ force: true });
+    await new Promise((r) => setTimeout(r, 20));
+    accMgrGen.configureExternalQuotaSource({ enabled: true, baseUrl: 'http://127.0.0.1:9090' });
+    releaseAgmFetch();
+    const staleSyncRes = await oldSyncPromise;
+    assert.equal(staleSyncRes.stale, true);
+    assert.equal(staleSyncRes.reason, 'SOURCE_CHANGED');
+    assert.equal(accMgrGen.getStatus().externalQuotaSource.baseUrl, 'http://127.0.0.1:9090');
+    assert.equal(accMgrGen.getStatus().externalQuotaSource.lastSyncAt, '');
+
+    // #12 prism-profile.mjs uses non-spinning backoff & #14 app.html single-flight polling
+    const profSrc = fs.readFileSync(path.join(REPO, 'plugin', 'server', 'prism-profile.mjs'), 'utf8');
+    assert.doesNotMatch(profSrc, /while\s*\(\s*Date\.now\(\)\s*<\s*waitUntil\s*\)/);
+    assert.match(profSrc, /Atomics\.wait/);
+    const appHtml = fs.readFileSync(path.join(REPO, 'plugin', 'ui', 'app.html'), 'utf8');
+    assert.match(appHtml, /cs\.inFlight/);
+    assert.match(appHtml, /\+\+cs\.reqSeq/);
+
+    // Suggestion B: direct fetch path enforces per-hop allowedRedirectHosts
+    await assert.rejects(
+      fetchWithSystemProxyFallback(
+        'https://github.com/wushuai0802/anti-claude-prism-suite/releases.atom',
+        { redirect: 'follow' },
+        {
+          allowedRedirectHosts: new Set(['github.com']),
+          fetchImpl: async () =>
+            new Response('', {
+              status: 302,
+              headers: { location: 'https://evil.example.org/steal' }
+            })
+        }
+      ),
+      (e) => e?.code === 'UNTRUSTED_REDIRECT_HOST'
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

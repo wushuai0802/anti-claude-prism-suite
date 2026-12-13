@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Prism Files MCP App Server (Clean-Room Original, MIT, Zero External Dependencies)
- * Part of Anti-Claude Prism Suite v1.3.4
+ * Part of Anti-Claude Prism Suite v1.3.5
  *
  * Implements MCP stdio JSON-RPC 2.0 + SEP-1865 MCP Apps UI resources:
  *   - Model-visible tools (strictly 8):
@@ -57,7 +57,7 @@ export const APP_URI = 'ui://prism-files/app.html';
 export const INLINE_URI = 'ui://prism-files/inline.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 export const CUA_EXTENSION_ID = 'lbmibnghmlnidfiihkegicaejaacmkca';
-const SERVER_INFO = { name: 'prism-files', version: '1.3.4' };
+const SERVER_INFO = { name: 'prism-files', version: '1.3.5' };
 const MAX_TEXT_PREVIEW_BYTES = 256 * 1024;
 const MAX_IMAGE_PREVIEW_BYTES = 4 * 1024 * 1024;
 const MAX_SAVE_BYTES = 512 * 1024;
@@ -5209,6 +5209,7 @@ export function createPrismFilesServer({
     if (name === 'codex_subagent_cancel') {
       const res = codexSubagent.cancelTask(args?.taskId || '');
       return {
+        ...(!res.ok ? { isError: true } : {}),
         content: [{ type: 'text', text: res.ok ? `Cancelled ${args?.taskId}` : (res.error || 'cancel failed') }],
         structuredContent: res
       };
@@ -5249,7 +5250,11 @@ export function createPrismFilesServer({
       }
       if (act === 'cancel') {
         const res = codexSubagent.cancelTask(args?.taskId || '');
-        return { content: [{ type: 'text', text: res.ok ? `Cancelled ${args?.taskId}` : (res.error || 'failed') }], structuredContent: res };
+        return {
+          ...(!res.ok ? { isError: true } : {}),
+          content: [{ type: 'text', text: res.ok ? `Cancelled ${args?.taskId}` : (res.error || 'failed') }],
+          structuredContent: res
+        };
       }
       try {
         const res = await codexSubagent.runTask({

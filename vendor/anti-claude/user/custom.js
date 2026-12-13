@@ -4203,7 +4203,8 @@
     'onEditCustomModel', 'bestOfNConfig', 'contextWindow', 'isModelListLoading', 'finalFocus', 'footerExtra',
     'orchestratorPick', 'children', 'groups', 'effortIndex', 'orchestratorPlanners', 'orchestratorPlannerIndex',
     'orchestratorDefaultPlanner', 'orchestratorExecutors', 'lockedReason', 'tooltipNote', 'locked', 'hideThinkingEffort',
-    'groupedModels', 'modelListFootnote', 'hidePlanAndUsage', 'hasModelIcons'
+    'groupedModels', 'modelListFootnote', 'hidePlanAndUsage', 'hasModelIcons',
+    /* v2.40+ */ 'emptyMessage', 'isModePresetsActive', 'showModelQuota'
   ]);
   let bypassNativeModelTriggerUntil = 0;
 
@@ -4227,6 +4228,17 @@
     if (api.locked === true) gaps.hard.push('locked');
     else if (api.lockedReason !== undefined && api.lockedReason !== null) gaps.hard.push('lockedReason');
     if (api.bestOfNConfig && api.bestOfNConfig.isBestOfNEnabled === true) gaps.hard.push('bestOfN');
+    /* v2.40+ `isModePresetsActive`: the official menu renders server-driven mode presets this menu cannot drive. */
+    if (api.isModePresetsActive === true) gaps.hard.push('modePresets');
+    /* v2.40+ `emptyMessage`: policy/plan leaves no selectable model; let the native menu show its own explanation. */
+    if (
+      api.emptyMessage &&
+      api.isModelListLoading !== true &&
+      !(Array.isArray(api.modelOptions) && api.modelOptions.length) &&
+      !(Array.isArray(api.customModels) && api.customModels.length)
+    ) {
+      gaps.hard.push('emptyMessage');
+    }
     if (api.footerExtra) gaps.soft.push('footerExtra');
     if (api.modelListFootnote && typeof api.modelListFootnote !== 'string') gaps.soft.push('modelListFootnote');
     if (api.supportsCustomModels === true) gaps.soft.push('customModels');

@@ -36,7 +36,26 @@ let nativePort = null;
 let lastNativeError = '';
 let lastHostNotFoundAt = 0;
 let brokerCuaState = 'ARMED_INTERACTIVE';
+let currentBrokerInstanceId = '';
 let currentBrokerLeaseEpoch = 0;
+
+function matchesVaultUriRules(uriRules, rawUrl, normOrigin) {
+  const rules = Array.isArray(uriRules) ? uriRules : [];
+  if (rules.length === 0) return true;
+  const cleanTabUrl = String(rawUrl || '').trim();
+  const normOrigLower = String(normOrigin || '').toLowerCase();
+  for (const rule of rules) {
+    if (!rule || String(rule.origin || '').toLowerCase() !== normOrigLower) continue;
+    if (rule.matchMode === 2) {
+      if (cleanTabUrl.startsWith(rule.fullUri)) return true;
+    } else if (rule.matchMode === 3) {
+      if (cleanTabUrl === rule.fullUri) return true;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
 
 function parseSafeOrigin(rawUrl) {
   const s = String(rawUrl || '').trim();
@@ -484,7 +503,7 @@ async function sendSyncArmedTabs() {
   postNativeSafe({
     type: 'sync_armed_tabs',
     extensionId: chrome.runtime.id,
-    version: '1.3.4',
+    version: '1.3.5',
     autopilotAllTabs,
     ts: Date.now(),
     tabs: list,
@@ -543,7 +562,7 @@ function disconnectNativeIfIdle() {
       nativePort.postMessage({
         type: 'sync_armed_tabs',
         extensionId: chrome.runtime.id,
-        version: '1.3.4',
+        version: '1.3.5',
         ts: Date.now(),
         tabs: [],
         armedTabs: []
@@ -679,7 +698,7 @@ async function ensureContentAgentLoaded(tabId) {
     target: { tabId },
     func: () => Boolean(
       window.__prismCuaContentAgent &&
-      window.__prismCuaContentAgent.version === '1.3.4' &&
+      window.__prismCuaContentAgent.version === '1.3.5' &&
       typeof window.__prismCuaContentAgent.startElementPicker === 'function'
     )
   });
@@ -828,6 +847,16 @@ async function maybeCaptureArmedScreenshot(liveTab) {
 
 function applyBrokerMetadata(msg) {
   if (!msg || typeof msg !== 'object') return;
+  const incomingInstanceId = String(msg.brokerInstanceId || msg.payload?.brokerInstanceId || '').trim();
+  if (incomingInstanceId) {
+    if (currentBrokerInstanceId && incomingInstanceId !== currentBrokerInstanceId) {
+      currentBrokerInstanceId = incomingInstanceId;
+      currentBrokerLeaseEpoch = 0;
+      brokerCuaState = 'DISARMED';
+    } else if (!currentBrokerInstanceId) {
+      currentBrokerInstanceId = incomingInstanceId;
+    }
+  }
   const st = String(msg.state || msg.payload?.state || '').trim().toUpperCase();
   if (st) brokerCuaState = st;
   const incomingEpoch = Number(msg.leaseEpoch ?? msg.payload?.leaseEpoch);
@@ -874,7 +903,7 @@ async function handleNativeMessage(msg) {
       ok: true,
       pong: true,
       extensionId: chrome.runtime.id,
-      version: '1.3.4',
+      version: '1.3.5',
       autopilotAllTabs,
       armedCount: list.length,
       tabs: list,
@@ -903,6 +932,20 @@ async function handleNativeMessage(msg) {
           ok: false,
           code: rejCode,
           error: `浏览器桥已拒绝在 ${brokerCuaState} 状态下执行滞留指令`
+        }
+      });
+      return;
+    }
+    if (cmd === 'browser_act' && brokerCuaState !== 'ARMED_INTERACTIVE') {
+      postNativeSafe({
+        type: 'cmd_result',
+        id: reqId,
+        requestId: reqId,
+        ok: false,
+        result: {
+          ok: false,
+          code: 'INTERACTIVE_CONSENT_REQUIRED',
+          error: `浏览器桥已拒绝在非交互状态 (${brokerCuaState}) 下执行写入动作`
         }
       });
       return;
@@ -1023,6 +1066,24 @@ async function handleNativeMessage(msg) {
               ok: false,
               code: 'ORIGIN_MISMATCH',
               error: '盲注安全闸门：检测到目标标签页发生跳转或域不匹配，已在进入页面脚本前阻断凭据投递'
+            }
+          });
+          return;
+        }
+        if (
+          Array.isArray(step.__brokerInjectedVault.uriRules) &&
+          step.__brokerInjectedVault.uriRules.length > 0 &&
+          !matchesVaultUriRules(step.__brokerInjectedVault.uriRules, freshTab.url || '', expectedVaultOrigin)
+        ) {
+          postNativeSafe({
+            type: 'cmd_result',
+            id: reqId,
+            requestId: reqId,
+            ok: false,
+            result: {
+              ok: false,
+              code: 'URI_RULE_MISMATCH',
+              error: '盲注安全闸门：当前页面路由不符合 Vault 条目精确/前缀 URL 规则，已阻断投递'
             }
           });
           return;
@@ -1153,7 +1214,7 @@ async function probeNativeHostTransient() {
     });
 
     try {
-      tempPort.postMessage({ type: 'get_status', id: 'probe-1', extensionId: chrome.runtime.id, version: '1.3.4', ts: Date.now() });
+      tempPort.postMessage({ type: 'get_status', id: 'probe-1', extensionId: chrome.runtime.id, version: '1.3.5', ts: Date.now() });
     } catch {}
 
     setTimeout(() => {
@@ -1241,7 +1302,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       postNativeSafe({
         type: 'heartbeat',
         extensionId: chrome.runtime.id,
-        version: '1.3.4',
+        version: '1.3.5',
         autopilotAllTabs,
         ts: Date.now(),
         armedCount: list.length,
@@ -1291,7 +1352,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         reason: 'USER_ESC_ABORTED',
         tabId: senderTabId,
         extensionId: chrome.runtime.id,
-        version: '1.3.4',
+        version: '1.3.5',
         ts: Date.now()
       });
       if (sent) {
@@ -1324,7 +1385,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({
         ok: true,
         extensionId: chrome.runtime.id,
-        version: '1.3.4',
+        version: '1.3.5',
         autopilotAllTabs,
         activeTab: activeTab
           ? {

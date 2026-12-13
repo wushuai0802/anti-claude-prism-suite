@@ -16,8 +16,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Anti-Claude Prism Suite 一键安装器")]
 [assembly: AssemblyDescription("Anti-Claude Prism Suite Standalone All-in-One Installer (Kernel + Extensions + prism-files + prism-cua + chrome-bridge)")]
 [assembly: AssemblyProduct("Anti-Claude Prism Suite")]
-[assembly: AssemblyVersion("1.3.4.0")]
-[assembly: AssemblyFileVersion("1.3.4.0")]
+[assembly: AssemblyVersion("1.3.5.0")]
+[assembly: AssemblyFileVersion("1.3.5.0")]
 
 namespace AntiClaudePrismSuiteInstaller
 {
@@ -121,7 +121,16 @@ namespace AntiClaudePrismSuiteInstaller
             "handoff-memory.sqlite-wal",
             "handoff-memory.sqlite-shm",
             "handoff-memories.jsonl",
+            "handoff-catalog.json",
+            "handoff-snapshot.json",
+            "accounts.json",
             "accounts-registry.json",
+            "codex-subagent.json",
+            "codex-subagent-tasks.json",
+            "telemetry-ledger-v1.json",
+            "github-etag-cache.json",
+            "upstream-cache.json",
+            "install-mode.json",
             "files-state.json",
             "self-update-state.json",
             "cua-tools-state.json",
@@ -1666,7 +1675,7 @@ namespace AntiClaudePrismSuiteInstaller
                 }
             }
 
-            log(string.Format("[完成] 内置 Anti-Claude v3.1.21 运行时内核已部署至 {0}（共 {1} 个文件）", runtimeDir, count));
+            log(string.Format("[完成] 内置 Anti-Claude v3.1.22 运行时内核已部署至 {0}（共 {1} 个文件）", runtimeDir, count));
 
             if (activateHostDaemon)
             {
@@ -1709,7 +1718,7 @@ namespace AntiClaudePrismSuiteInstaller
                         }
                         else
                         {
-                            log("  [内核] 已激活 Anti-Claude v3.1.21 后台 CDP 守护进程与开机自启（无需再单独安装 Anti-Claude）");
+                            log("  [内核] 已激活 Anti-Claude v3.1.22 后台 CDP 守护进程与开机自启（无需再单独安装 Anti-Claude）");
                         }
                     }
                     catch (Exception ex)
@@ -1835,6 +1844,40 @@ namespace AntiClaudePrismSuiteInstaller
 
         public static int PurgeUserData(string targetExtDir, bool purgeOsCredentials, Action<string> log)
         {
+            return PurgeUserData(targetExtDir, purgeOsCredentials, null, log);
+        }
+
+        public static string ExtractSanitizedWslDistroFromUnc(string pathStr)
+        {
+            if (string.IsNullOrEmpty(pathStr)) return string.Empty;
+            string s = pathStr.Trim();
+            string prefix = string.Empty;
+            if (s.StartsWith("\\\\wsl.localhost\\", StringComparison.OrdinalIgnoreCase))
+            {
+                prefix = "\\\\wsl.localhost\\";
+            }
+            else if (s.StartsWith("\\\\wsl$\\", StringComparison.OrdinalIgnoreCase))
+            {
+                prefix = "\\\\wsl$\\";
+            }
+            if (prefix.Length == 0) return string.Empty;
+            string rest = s.Substring(prefix.Length);
+            int slash = rest.IndexOf('\\');
+            string rawDistro = slash >= 0 ? rest.Substring(0, slash) : rest;
+            if (string.IsNullOrEmpty(rawDistro)) return string.Empty;
+            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            for (int i = 0; i < rawDistro.Length; i++)
+            {
+                char ch = rawDistro[i];
+                bool ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-';
+                sb.Append(ok ? ch : '-');
+            }
+            string clean = sb.ToString();
+            return clean.Length > 0 ? clean : "wsl";
+        }
+
+        public static int PurgeUserData(string targetExtDir, bool purgeOsCredentials, IEnumerable<string> wslDistrosForCredPurge, Action<string> log)
+        {
             string stateDir;
             string userDir;
             ResolveAntiClaudeDirsFromExtDir(targetExtDir, out stateDir, out userDir);
@@ -1863,7 +1906,22 @@ namespace AntiClaudePrismSuiteInstaller
 
             if (purgeOsCredentials)
             {
+                HashSet<string> allowedWslPrefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (wslDistrosForCredPurge != null)
+                {
+                    foreach (string rawD in wslDistrosForCredPurge)
+                    {
+                        if (string.IsNullOrEmpty(rawD)) continue;
+                        string cleanD = rawD.Trim();
+                        if (cleanD.Length > 0)
+                        {
+                            allowedWslPrefixes.Add("prism-suite:wsl:" + cleanD + ":account:");
+                            allowedWslPrefixes.Add("prism-suite:wsl:" + cleanD + ":provider:");
+                        }
+                    }
+                }
                 int credRemoved = 0;
+                int credFailed = 0;
                 uint count = 0;
                 IntPtr pCreds = IntPtr.Zero;
                 List<KeyValuePair<string, uint>> toDelete = new List<KeyValuePair<string, uint>>();
@@ -1877,9 +1935,22 @@ namespace AntiClaudePrismSuiteInstaller
                             if (credPtr == IntPtr.Zero) continue;
                             CREDENTIALW cred = (CREDENTIALW)Marshal.PtrToStructure(credPtr, typeof(CREDENTIALW));
                             string target = cred.TargetName != IntPtr.Zero ? Marshal.PtrToStringUni(cred.TargetName) : null;
-                            if (!string.IsNullOrEmpty(target)
-                                && (target.StartsWith("prism-suite:account:", StringComparison.OrdinalIgnoreCase)
-                                    || target.StartsWith("prism-suite:provider:", StringComparison.OrdinalIgnoreCase)))
+                            if (string.IsNullOrEmpty(target)) continue;
+                            bool matchWin = target.StartsWith("prism-suite:account:", StringComparison.OrdinalIgnoreCase)
+                                || target.StartsWith("prism-suite:provider:", StringComparison.OrdinalIgnoreCase);
+                            bool matchSelectedWsl = false;
+                            if (!matchWin && allowedWslPrefixes.Count > 0)
+                            {
+                                foreach (string wp in allowedWslPrefixes)
+                                {
+                                    if (target.StartsWith(wp, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        matchSelectedWsl = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (matchWin || matchSelectedWsl)
                             {
                                 toDelete.Add(new KeyValuePair<string, uint>(target, cred.Type));
                             }
@@ -1902,12 +1973,23 @@ namespace AntiClaudePrismSuiteInstaller
                         {
                             credRemoved++;
                         }
+                        else
+                        {
+                            credFailed++;
+                        }
                     }
-                    catch { }
+                    catch
+                    {
+                        credFailed++;
+                    }
                 }
                 if (credRemoved > 0)
                 {
                     log(string.Format("[完成] 已彻底清理 {0} 条 Prism 系统隔离凭据", credRemoved));
+                }
+                if (credFailed > 0)
+                {
+                    log(string.Format("[警告] 有 {0} 条 Prism 系统凭据未能删除，请在 Windows 凭据管理器确认。", credFailed));
                 }
             }
 
@@ -2824,7 +2906,7 @@ namespace AntiClaudePrismSuiteInstaller
             // Explicit DPI-exact scaling (prevents WinForms AutoScaleMode.Dpi 96-vs-192 mismatch on 150%/200%/250% displays)
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
-            Text = "Anti-Claude Prism Suite 一键安装器 v1.3.4（独立完整版）";
+            Text = "Anti-Claude Prism Suite 一键安装器 v1.3.5（独立完整版）";
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(248, 250, 252);
             ForeColor = Color.FromArgb(15, 23, 42);
@@ -2896,14 +2978,14 @@ namespace AntiClaudePrismSuiteInstaller
             headerTextCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             lblTitle = new Label();
-            lblTitle.Text = "Anti-Claude Prism Suite 一键安装器  v1.3.4";
+            lblTitle.Text = "Anti-Claude Prism Suite 一键安装器  v1.3.5";
             lblTitle.ForeColor = Color.White;
             lblTitle.Font = MakeFont(13f, FontStyle.Bold);
             lblTitle.AutoSize = true;
             lblTitle.Margin = SPad(0, 0, 0, 4);
 
             lblSubtitle = new Label();
-            lblSubtitle.Text = "已内嵌 Anti-Claude v3.1.21 内核 + 棱镜扩展 + Prism 八合一工作台 + 受控电脑操控桥（免装 Node.js · 零前置依赖）";
+            lblSubtitle.Text = "已内嵌 Anti-Claude v3.1.22 内核 + 棱镜扩展 + Prism 八合一工作台 + 受控电脑操控桥（免装 Node.js · 零前置依赖）";
             lblSubtitle.ForeColor = Color.FromArgb(148, 163, 184);
             lblSubtitle.Font = MakeFont(8.6f, FontStyle.Regular);
             lblSubtitle.AutoSize = true;
@@ -3297,7 +3379,7 @@ namespace AntiClaudePrismSuiteInstaller
         private void OnFormShown(object sender, EventArgs e)
         {
             SyncResponsiveWrapWidths();
-            AppendLog(string.Format("已载入内嵌资源清单：共 {0} 个文件（含内置 Anti-Claude v3.1.21 内核）。", manifestEntries.Count));
+            AppendLog(string.Format("已载入内嵌资源清单：共 {0} 个文件（含内置 Anti-Claude v3.1.22 内核）。", manifestEntries.Count));
             AppendLog("正在检测 WSL Antigravity 环境（最多等待 3 秒）...");
 
             ThreadPool.QueueUserWorkItem(delegate
@@ -3503,7 +3585,7 @@ namespace AntiClaudePrismSuiteInstaller
                         MessageBox.Show(
                             this,
                             isInstall
-                                ? "Anti-Claude Prism Suite v1.3.4 安装成功！\n\n快速上手三步指引：\n1. 若 Antigravity 正在打开，请先关闭并重新启动一次；\n2. 点击窗口右上角「✦ 棱镜」，一键选择喜欢的主题配色与体验模式；\n3. 点击顶栏「工作台」，即可使用文件浏览、历史检索与多账号一键切换！"
+                                ? "Anti-Claude Prism Suite v1.3.5 安装成功！\n\n快速上手三步指引：\n1. 若 Antigravity 正在打开，请先关闭并重新启动一次；\n2. 点击窗口右上角「✦ 棱镜」，一键选择喜欢的主题配色与体验模式；\n3. 点击顶栏「工作台」，即可使用文件浏览、历史检索与多账号一键切换！"
                                 : "已干净卸载选中的 Anti-Claude Prism Suite 组件。",
                             isInstall ? "安装成功" : "卸载完成",
                             MessageBoxButtons.OK,
@@ -3849,11 +3931,8 @@ namespace AntiClaudePrismSuiteInstaller
                     {
                         InstallerCore.UninstallKernel(defaultExt, isDefaultHost, consoleLog);
                     }
-                    if (opts.Purge)
-                    {
-                        InstallerCore.PurgeUserData(defaultExt, isDefaultHost, consoleLog);
-                    }
                     InstallerCore.UninstallPlugin(defaultPlugin, consoleLog);
+                    HashSet<string> purgedWslDistros = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     if (!opts.NoWsl)
                     {
                         WslDetectionResult wsl = InstallerCore.DetectWslPluginTargets();
@@ -3861,7 +3940,13 @@ namespace AntiClaudePrismSuiteInstaller
                         for (int i = 0; i < wsl.Targets.Count; i++)
                         {
                             InstallerCore.UninstallPlugin(wsl.Targets[i], consoleLog);
+                            string dist = InstallerCore.ExtractSanitizedWslDistroFromUnc(wsl.Targets[i]);
+                            if (!string.IsNullOrEmpty(dist)) purgedWslDistros.Add(dist);
                         }
+                    }
+                    if (opts.Purge)
+                    {
+                        InstallerCore.PurgeUserData(defaultExt, isDefaultHost, purgedWslDistros, consoleLog);
                     }
                 }
                 return 0;

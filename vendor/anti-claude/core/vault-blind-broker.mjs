@@ -435,34 +435,61 @@ export function createVaultBlindBroker({
   let configuredServerOrigin = '';
   let configuredEmailMask = '';
   let allowedOriginSet = null; // null = allow any exact origin stored in the dedicated AI sub-vault
+  let allowedOriginInvalid = false;
   let lastSyncError = '';
   let syncInFlight = null;
+  let configVersion = 0;
 
   function clearMemory() {
+    configVersion += 1;
     cachedItemsByOrigin = new Map();
     totalItemCount = 0;
     lastSyncedAt = 0;
+    configuredServerOrigin = '';
+    configuredEmailMask = '';
+    allowedOriginSet = null;
+    allowedOriginInvalid = false;
+    lastSyncError = '';
+    syncInFlight = null;
   }
 
   function parseAllowedOriginsList(rawAllowed) {
-    if (!rawAllowed) return null;
-    const arr = Array.isArray(rawAllowed)
+    if (rawAllowed === undefined || rawAllowed === null) {
+      return { set: null, invalid: false, invalidEntries: [] };
+    }
+    const rawStr = Array.isArray(rawAllowed) ? rawAllowed.join(',') : String(rawAllowed);
+    if (!rawStr.trim()) {
+      return { set: null, invalid: false, invalidEntries: [] };
+    }
+    const arr = (Array.isArray(rawAllowed)
       ? rawAllowed
-      : String(rawAllowed)
-          .split(/[\s,;]+/)
-          .map((x) => x.trim())
-          .filter(Boolean);
-    if (arr.length === 0 || arr.includes('*')) return null;
+      : rawStr.split(/[\s,;]+/))
+      .map((x) => String(x || '').trim())
+      .filter(Boolean);
+    if (arr.length === 0) {
+      return { set: null, invalid: false, invalidEntries: [] };
+    }
+    if (arr.includes('*')) {
+      return { set: null, invalid: false, invalidEntries: [] };
+    }
     const set = new Set();
+    const invalidEntries = [];
     for (const item of arr) {
       const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(item) ? item : `https://${item}`;
       const orig = normalizeSafeOrigin(withScheme);
-      if (orig) set.add(orig);
+      if (orig) {
+        set.add(orig);
+      } else {
+        invalidEntries.push(item);
+      }
     }
-    return set.size > 0 ? set : null;
+    if (invalidEntries.length > 0 || set.size === 0) {
+      return { set: new Set(), invalid: true, invalidEntries };
+    }
+    return { set, invalid: false, invalidEntries: [] };
   }
 
-  async function performSyncWithConfig(cfg) {
+  async function performSyncWithConfig(cfg, expectedVersion = configVersion) {
     const baseUrl = validateVaultwardenServerUrl(cfg.serverUrl, { allowInsecureLocalForTest });
     const serverOrigin = normalizeSafeOrigin(baseUrl);
     const email = String(cfg.email || '').trim().toLowerCase();
@@ -576,11 +603,22 @@ export function createVaultBlindBroker({
       }
     }
 
+    if (expectedVersion !== configVersion) {
+      return {
+        ok: false,
+        stale: true,
+        configured: false,
+        itemCount: 0
+      };
+    }
+
+    const parsedAllowlist = parseAllowedOriginsList(cfg.allowedOrigins);
     cachedItemsByOrigin = byOrigin;
     totalItemCount = items.length;
     configuredServerOrigin = serverOrigin;
     configuredEmailMask = maskAccountHint(email);
-    allowedOriginSet = parseAllowedOriginsList(cfg.allowedOrigins);
+    allowedOriginSet = parsedAllowlist.set;
+    allowedOriginInvalid = parsedAllowlist.invalid;
     lastSyncedAt = nowFn();
     lastSyncError = '';
 
@@ -590,7 +628,8 @@ export function createVaultBlindBroker({
       itemCount: totalItemCount,
       originCount: byOrigin.size,
       accountMask: configuredEmailMask,
-      serverOrigin: configuredServerOrigin
+      serverOrigin: configuredServerOrigin,
+      allowlistInvalid: allowedOriginInvalid
     };
   }
 
@@ -603,40 +642,48 @@ export function createVaultBlindBroker({
         cached: true,
         itemCount: totalItemCount,
         accountMask: configuredEmailMask,
-        serverOrigin: configuredServerOrigin
+        serverOrigin: configuredServerOrigin,
+        allowlistInvalid: allowedOriginInvalid
       };
     }
-    if (syncInFlight) return syncInFlight;
+    if (!force && syncInFlight) return syncInFlight;
 
-    syncInFlight = (async () => {
+    const syncVersion = force ? (configVersion += 1) : configVersion;
+    const promiseRef = (async () => {
       if (typeof configLoader !== 'function') {
-        clearMemory();
+        if (syncVersion === configVersion) clearMemory();
         return { ok: true, configured: false, itemCount: 0 };
       }
       const cfg = await configLoader();
+      if (syncVersion !== configVersion) {
+        return { ok: false, stale: true, configured: false, itemCount: 0 };
+      }
       if (!cfg || cfg.enabled === false || !cfg.serverUrl || !cfg.email || !cfg.masterPassword) {
         clearMemory();
-        configuredServerOrigin = '';
-        configuredEmailMask = '';
-        lastSyncError = '';
         return { ok: true, configured: false, itemCount: 0 };
       }
       try {
-        return await performSyncWithConfig(cfg);
+        return await performSyncWithConfig(cfg, syncVersion);
       } catch (err) {
-        lastSyncError = String(err?.message || err).slice(0, 180);
+        if (syncVersion === configVersion) {
+          lastSyncError = String(err?.message || err).slice(0, 180);
+        }
         throw err;
       }
     })().finally(() => {
-      syncInFlight = null;
+      if (syncInFlight === promiseRef) {
+        syncInFlight = null;
+      }
     });
+    syncInFlight = promiseRef;
 
-    return syncInFlight;
+    return promiseRef;
   }
 
   function isOriginPermitted(normOrigin) {
     if (!normOrigin) return false;
     if (configuredServerOrigin && normOrigin === configuredServerOrigin) return false;
+    if (allowedOriginInvalid) return false;
     if (allowedOriginSet && !allowedOriginSet.has(normOrigin)) return false;
     return true;
   }
@@ -714,6 +761,11 @@ export function createVaultBlindBroker({
         code: 'VAULT_SELF_ORIGIN_BLOCKED'
       });
     }
+    if (allowedOriginInvalid) {
+      throw Object.assign(new Error('安全拦截：Vaultwarden 域名白名单包含无效格式条目，请重新配置白名单后重试'), {
+        code: 'VAULT_ALLOWLIST_INVALID'
+      });
+    }
     if (!isOriginPermitted(normOrigin)) {
       throw Object.assign(new Error(`当前站点 (${normOrigin}) 不在允许自动盲注的域名白名单内`), {
         code: 'VAULT_ORIGIN_NOT_ALLOWLISTED'
@@ -729,16 +781,34 @@ export function createVaultBlindBroker({
       );
     }
 
+    const filt = String(accountHintFilter || '').trim().toLowerCase();
     let chosen = candidates[0];
-    if (accountHintFilter) {
-      const filt = String(accountHintFilter).trim().toLowerCase();
-      const found = candidates.find(
+    if (filt) {
+      let matches = candidates.filter(
         (c) =>
-          c.accountHint.toLowerCase() === filt ||
-          c.username.toLowerCase().includes(filt) ||
-          c.name.toLowerCase().includes(filt)
+          String(c.accountHint || '').toLowerCase() === filt ||
+          String(c.username || '').toLowerCase() === filt ||
+          String(c.name || '').toLowerCase() === filt
       );
-      if (found) chosen = found;
+      if (matches.length === 0) {
+        matches = candidates.filter(
+          (c) =>
+            String(c.username || '').toLowerCase().includes(filt) ||
+            String(c.name || '').toLowerCase().includes(filt)
+        );
+      }
+      if (matches.length === 0) {
+        throw Object.assign(new Error(`当前站点下未找到匹配账号提示 "${String(accountHintFilter).trim()}" 的凭据`), {
+          code: 'VAULT_ACCOUNT_HINT_NO_MATCH'
+        });
+      }
+      if (matches.length > 1) {
+        throw Object.assign(
+          new Error(`账号提示 "${String(accountHintFilter).trim()}" 匹配到 ${matches.length} 个候选账号，请提供更精确的账号提示`),
+          { code: 'VAULT_ACCOUNT_HINT_AMBIGUOUS' }
+        );
+      }
+      chosen = matches[0];
     }
 
     let totpCode = '';
@@ -747,8 +817,13 @@ export function createVaultBlindBroker({
       if (gen?.code) totpCode = gen.code;
     }
 
+    const scopedRules = (Array.isArray(chosen.uriRules) ? chosen.uriRules : [])
+      .filter((r) => r && r.origin === normOrigin)
+      .map((r) => ({ origin: r.origin, matchMode: r.matchMode, fullUri: r.fullUri }));
+
     return {
       origin: normOrigin,
+      uriRules: scopedRules,
       accountHint: chosen.accountHint,
       username: chosen.username,
       password: chosen.password,
@@ -765,7 +840,8 @@ export function createVaultBlindBroker({
       itemCount: totalItemCount,
       lastSyncedAt: lastSyncedAt ? new Date(lastSyncedAt).toISOString() : null,
       lastError: lastSyncError || null,
-      hasOriginAllowlist: Boolean(allowedOriginSet && allowedOriginSet.size > 0)
+      hasOriginAllowlist: Boolean(allowedOriginSet && allowedOriginSet.size > 0),
+      allowlistInvalid: Boolean(allowedOriginInvalid)
     };
   }
 

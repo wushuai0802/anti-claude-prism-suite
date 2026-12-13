@@ -4110,6 +4110,7 @@ const translateCache = new Map(); // hash -> { v: string, t: number }
 const translateChunkCache = new Map(); // masked chunk hash -> translated string
 let translateCacheLoaded = false;
 let translateCacheWriteTimer = null;
+let translateCachePurgeGen = 0;
 
 function flushTranslateCacheSync() {
   const dir = path.dirname(THOUGHT_TRANSLATE_CACHE_FILE);
@@ -4212,7 +4213,8 @@ function setTranslateCacheEntry(key, val) {
   scheduleTranslateCacheWrite();
 }
 
-function clearTranslateCacheStore() {
+export function clearTranslateCacheStore() {
+  translateCachePurgeGen += 1;
   translateCacheLoaded = true;
   translateCache.clear();
   translateChunkCache.clear();
@@ -4385,6 +4387,7 @@ export function splitTextForTranslation(text, maxChunkLen = 900) {
 }
 
 async function translateChunk(chunk, tl, fetchFn = fetch) {
+  const purgeGen = translateCachePurgeGen;
   const safeChunk = redactSensitiveOutboundText(chunk);
   const cKey = `c:${tl}:${crypto.createHash('sha1').update(safeChunk).digest('hex')}`;
   if (translateChunkCache.has(cKey)) return translateChunkCache.get(cKey);
@@ -4396,7 +4399,9 @@ async function translateChunk(chunk, tl, fetchFn = fetch) {
     const data = await res.json();
     const translated = Array.isArray(data?.[0]) ? data[0].map((seg) => (Array.isArray(seg) ? seg[0] || '' : '')).join('') : '';
     if (!translated.trim()) throw new Error('empty_translation');
-    setBounded(translateChunkCache, cKey, translated, 384);
+    if (purgeGen === translateCachePurgeGen) {
+      setBounded(translateChunkCache, cKey, translated, 384);
+    }
     return translated;
   } catch (err) {
     tier1Err = err;
@@ -4416,11 +4421,14 @@ async function translateChunk(chunk, tl, fetchFn = fetch) {
       ? data2.sentences.map((s) => s?.trans || '').join('')
       : '';
   if (!translated2.trim()) throw tier1Err || new Error('empty_translation');
-  setBounded(translateChunkCache, cKey, translated2, 384);
+  if (purgeGen === translateCachePurgeGen) {
+    setBounded(translateChunkCache, cKey, translated2, 384);
+  }
   return translated2;
 }
 
 export async function translateThoughtText(rawText, targetLang = 'zh-CN', opts = {}) {
+  const purgeGen = translateCachePurgeGen;
   const rawTrimmed = String(rawText || '').trim();
   if (!rawTrimmed) return { ok: true, translated: '', skipped: true };
   ensureTranslateCacheLoaded();
@@ -4446,7 +4454,9 @@ export async function translateThoughtText(rawText, targetLang = 'zh-CN', opts =
   const hubTranslated = await translateMaskedViaModelHub(masked, tl, opts);
   if (hubTranslated && hubTranslated.translatedMasked) {
     const translated = unmaskThoughtProtectedSpans(hubTranslated.translatedMasked, originals);
-    setTranslateCacheEntry(cacheKey, translated);
+    if (purgeGen === translateCachePurgeGen) {
+      setTranslateCacheEntry(cacheKey, translated);
+    }
     return {
       ok: true,
       translated,
@@ -4465,7 +4475,9 @@ export async function translateThoughtText(rawText, targetLang = 'zh-CN', opts =
       out.push(await translateChunk(ch, tl, fetchFn));
     }
     const translated = unmaskThoughtProtectedSpans(out.join('\n\n'), originals);
-    setTranslateCacheEntry(cacheKey, translated);
+    if (purgeGen === translateCachePurgeGen) {
+      setTranslateCacheEntry(cacheKey, translated);
+    }
     return { ok: true, translated, engine: 'google', truncated: rawTrimmed.length > 10000 };
   } catch (err) {
     return { ok: false, error: String(err?.name || err?.message || 'translate_failed') };
@@ -4778,6 +4790,7 @@ export function selectPreferredTranslationModels(rawModels, maxCount = 4) {
 }
 
 async function translateMaskedViaModelHub(maskedText, tl = 'zh-CN', opts = {}) {
+  const purgeGen = translateCachePurgeGen;
   const hasExplicitHubConfig = Boolean(opts.profileFile || opts.modelHubFile);
   if (opts.disableModelHub === true || (typeof opts.fetchFn === 'function' && !hasExplicitHubConfig)) {
     return null;
@@ -4993,7 +5006,9 @@ async function translateMaskedViaModelHub(maskedText, tl = 'zh-CN', opts = {}) {
               break;
             }
 
-            setBounded(translateChunkCache, chunkCacheKey, cleaned, 384);
+            if (purgeGen === translateCachePurgeGen) {
+              setBounded(translateChunkCache, chunkCacheKey, cleaned, 384);
+            }
             translatedChunks.push(cleaned);
           } catch {
             modelOk = false;

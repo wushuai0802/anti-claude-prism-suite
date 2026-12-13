@@ -6,7 +6,7 @@
 (() => {
   'use strict';
 
-  const AGENT_VERSION = '1.3.4';
+  const AGENT_VERSION = '1.3.5';
   if (
     window.__prismCuaContentAgent &&
     window.__prismCuaContentAgent.version === AGENT_VERSION &&
@@ -383,6 +383,24 @@
       };
     }
     return null;
+  }
+
+  function matchesVaultUriRules(uriRules, rawUrl, normOrigin) {
+    const rules = Array.isArray(uriRules) ? uriRules : [];
+    if (rules.length === 0) return true;
+    const cleanTabUrl = String(rawUrl || '').trim();
+    const normOrigLower = String(normOrigin || '').toLowerCase();
+    for (const rule of rules) {
+      if (!rule || String(rule.origin || '').toLowerCase() !== normOrigLower) continue;
+      if (rule.matchMode === 2) {
+        if (cleanTabUrl.startsWith(rule.fullUri)) return true;
+      } else if (rule.matchMode === 3) {
+        if (cleanTabUrl === rule.fullUri) return true;
+      } else {
+        return true;
+      }
+    }
+    return false;
   }
 
   function cleanText(str, maxLen = 120) {
@@ -1468,7 +1486,7 @@
     }
 
     if (action === 'wait_for' || action === 'wait') {
-      const timeoutMs = Math.max(50, Math.min(30000, Number(step.timeoutMs ?? step.ms ?? step.durationMs) || 2000));
+      const timeoutMs = Math.max(50, Math.min(60000, Number(step.timeoutMs ?? step.ms ?? step.durationMs) || 2000));
       const wantText = typeof step.text === 'string' && step.text.trim() ? step.text.trim().toLowerCase() : '';
       const wantSelector = typeof step.selector === 'string' && step.selector.trim() ? step.selector.trim() : '';
       const wantRef = normalizeRefKey(rawRef);
@@ -1543,6 +1561,13 @@
       if (vaultMaterial.origin && String(vaultMaterial.origin).toLowerCase() !== window.location.origin.toLowerCase()) {
         return makeError('ORIGIN_MISMATCH', `页面当前域 (${window.location.origin}) 与凭据匹配域 (${vaultMaterial.origin}) 不一致`);
       }
+      if (
+        Array.isArray(vaultMaterial.uriRules) &&
+        vaultMaterial.uriRules.length > 0 &&
+        !matchesVaultUriRules(vaultMaterial.uriRules, window.location.href, vaultMaterial.origin || window.location.origin)
+      ) {
+        return makeError('URI_RULE_MISMATCH', '页面当前路由不符合 Vault 条目精确/前缀 URL 规则，已阻断盲注');
+      }
 
       let userEl = null;
       let passEl = null;
@@ -1570,6 +1595,14 @@
         const r = resolveRefElement(step.submitRef);
         if (!r.ok) return r;
         submitEl = r.el;
+      }
+
+      if (
+        Array.isArray(vaultMaterial.uriRules) &&
+        vaultMaterial.uriRules.length > 0 &&
+        !matchesVaultUriRules(vaultMaterial.uriRules, window.location.href, vaultMaterial.origin || window.location.origin)
+      ) {
+        return makeError('URI_RULE_MISMATCH', '页面当前路由已偏离 Vault 条目精确/前缀 URL 规则，写入前已阻断');
       }
 
       if (action === 'vault_fill_and_submit') {
@@ -1644,6 +1677,14 @@
       let filledUsername = false;
       let filledPassword = false;
       let filledTotp = false;
+
+      if (
+        Array.isArray(vaultMaterial.uriRules) &&
+        vaultMaterial.uriRules.length > 0 &&
+        !matchesVaultUriRules(vaultMaterial.uriRules, window.location.href, vaultMaterial.origin || window.location.origin)
+      ) {
+        return makeError('URI_RULE_MISMATCH', '页面当前路由已偏离 Vault 条目精确/前缀 URL 规则，写入前已阻断');
+      }
 
       if (action === 'vault_fill_and_submit') {
         if (userEl && vaultMaterial.username) {

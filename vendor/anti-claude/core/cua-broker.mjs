@@ -1,5 +1,5 @@
 /**
- * Anti-Claude Prism Suite v1.3.4 — core/cua-broker.mjs
+ * Anti-Claude Prism Suite v1.3.5 — core/cua-broker.mjs
  * Zero-dependency Controlled Desktop & Browser CUA Session Broker + Native Messaging HTTP Relay.
  *
  * Security invariants:
@@ -27,7 +27,7 @@ const SUITE_ROOT_CANDIDATE = path.resolve(__dirname, '..', '..', '..');
 
 export const CUA_EXTENSION_ID = 'lbmibnghmlnidfiihkegicaejaacmkca';
 export const CUA_NM_HOST_NAME = 'com.prism.cua.bridge';
-export const CUA_VERSION = '1.3.4';
+export const CUA_VERSION = '1.3.5';
 export const MAX_CUA_BODY_BYTES = 2 * 1024 * 1024;
 
 export const CUA_STATES = Object.freeze({
@@ -628,6 +628,7 @@ export function createCuaBroker(options = {}) {
     return !allowNonWin32ForTest;
   }
 
+  const brokerInstanceId = `brk-${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
   let autopilot = loadPersistedAutopilot();
   let state = autopilot ? CUA_STATES.ARMED_INTERACTIVE : CUA_STATES.DISARMED;
   let leaseEpoch = 0;
@@ -1227,7 +1228,10 @@ export function createCuaBroker(options = {}) {
     if (!isExtensionConnected() && nmPollWaiters.size === 0) {
       return false;
     }
-    nmCommandQueue.push(cmdObj);
+    const stampedCmd = (cmdObj && typeof cmdObj === 'object')
+      ? { ...cmdObj, brokerInstanceId: cmdObj.brokerInstanceId || brokerInstanceId }
+      : cmdObj;
+    nmCommandQueue.push(stampedCmd);
     while (nmCommandQueue.length > 128) {
       nmCommandQueue.shift();
     }
@@ -1254,20 +1258,35 @@ export function createCuaBroker(options = {}) {
     }
   }
 
-  function dispatchBrowserCommand(actionName, payloadObj, timeoutMs = 5000) {
+  function dispatchBrowserCommand(actionName, payloadObj, timeoutMs = 5000, opts = {}) {
+    if (
+      opts &&
+      opts.expectedLeaseEpoch !== undefined &&
+      Number.isFinite(Number(opts.expectedLeaseEpoch)) &&
+      Number(opts.expectedLeaseEpoch) !== leaseEpoch
+    ) {
+      return Promise.resolve({
+        ok: false,
+        code: 'STALE_LEASE_EPOCH',
+        error: '授权状态已变更，已取消过期浏览器指令'
+      });
+    }
     const requestId = `br-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
     const tabId = Number(payloadObj?.tabId);
-    const commandEpoch = leaseEpoch;
+    const commandEpoch = (opts && Number.isFinite(Number(opts.expectedLeaseEpoch)))
+      ? Number(opts.expectedLeaseEpoch)
+      : leaseEpoch;
     const wireCmd = {
       id: requestId,
       requestId,
       type: actionName,
       action: actionName,
       cmd: actionName,
+      brokerInstanceId,
       leaseEpoch: commandEpoch,
       tabId,
       step: payloadObj?.step || null,
-      payload: { ...payloadObj, tabId, leaseEpoch: commandEpoch }
+      payload: { ...payloadObj, tabId, brokerInstanceId, leaseEpoch: commandEpoch }
     };
 
     return new Promise((resolve) => {
@@ -1306,6 +1325,7 @@ export function createCuaBroker(options = {}) {
     const escLatched = Boolean(autopilot && now < pendingEscAbortUntil);
     return {
       ok: true,
+      brokerInstanceId,
       state,
       autopilot,
       leaseEpoch,
@@ -2025,6 +2045,11 @@ export function createCuaBroker(options = {}) {
     });
     if (!check.ok) return check;
 
+    const capturedEpoch = leaseEpoch;
+    const capturedTabId = check.tabId;
+    const capturedOrigin = String(check.armedOrigin || '').toLowerCase();
+    const capturedTabUrl = String(check.tabUrl || '');
+
     sendOverlayUpdate('EXECUTING');
     try {
       const effectiveMouseMode = clampCuaMouseMode(payload?.step?.mouseMode ?? payload?.mouseMode, mouseMode);
@@ -2046,7 +2071,7 @@ export function createCuaBroker(options = {}) {
       if (rawBrowserOp === 'vault_fill_and_submit' || rawBrowserOp === 'vault_fill_totp') {
         let material;
         try {
-          material = await vaultBroker.resolveBlindFillMaterial(check.tabUrl || check.armedOrigin, {
+          material = await vaultBroker.resolveBlindFillMaterial(capturedTabUrl || check.armedOrigin, {
             accountHintFilter: safeStep?.accountHint ?? cleanPayload?.accountHint ?? ''
           });
         } catch (vErr) {
@@ -2054,6 +2079,31 @@ export function createCuaBroker(options = {}) {
             ok: false,
             code: vErr?.code || 'VAULT_FILL_UNAVAILABLE',
             error: String(vErr?.message || vErr)
+          };
+        }
+        if (leaseEpoch !== capturedEpoch) {
+          return {
+            ok: false,
+            code: 'STALE_LEASE_EPOCH',
+            error: '读取密码库期间授权状态已变更，已放弃执行本次盲填'
+          };
+        }
+        const recheck = validateBrowserAccess({
+          requireInteractive: true,
+          requestedTabId: capturedTabId
+        });
+        if (!recheck.ok) return recheck;
+        const recheckOrigin = String(recheck.armedOrigin || '').toLowerCase();
+        const recheckTabUrl = String(recheck.tabUrl || '');
+        if (
+          recheck.tabId !== capturedTabId ||
+          (capturedOrigin && recheckOrigin !== capturedOrigin) ||
+          (capturedTabUrl && recheckTabUrl && recheckTabUrl !== capturedTabUrl)
+        ) {
+          return {
+            ok: false,
+            code: 'ORIGIN_MISMATCH',
+            error: '读取密码库期间目标标签页或授权范围发生变更，已阻断盲填'
           };
         }
         const baseStep = safeStep || {
@@ -2069,6 +2119,7 @@ export function createCuaBroker(options = {}) {
           ...baseStep,
           __brokerInjectedVault: {
             origin: material.origin,
+            uriRules: Array.isArray(material.uriRules) ? material.uriRules : [],
             username: material.username,
             password: material.password,
             totpCode: material.totpCode
@@ -2080,7 +2131,7 @@ export function createCuaBroker(options = {}) {
         payload?.step?.timeoutMs ?? payload?.step?.ms ?? payload?.step?.durationMs
       );
       const browserTimeoutMs = (rawBrowserOp === 'wait_for' || rawBrowserOp === 'wait')
-        ? Math.min(35000, Math.max(5000, (rawWaitTimeout || 5000) + 3000))
+        ? Math.min(65000, Math.max(5000, (rawWaitTimeout || 5000) + 5000))
         : 5000;
       const reply = await dispatchBrowserCommand(
         'browser_act',
@@ -2088,10 +2139,11 @@ export function createCuaBroker(options = {}) {
           ...cleanPayload,
           ...(safeStep ? { step: safeStep } : {}),
           ...(check.armedOrigin ? { armedOrigin: check.armedOrigin, expectedOrigin: check.armedOrigin } : {}),
-          tabId: check.tabId,
+          tabId: capturedTabId,
           mouseMode: effectiveMouseMode
         },
-        browserTimeoutMs
+        browserTimeoutMs,
+        { expectedLeaseEpoch: capturedEpoch }
       );
       if (reply?.code === 'USER_ESC_ABORTED') {
         await triggerEmergencyEscAbort('用户按下 Esc 紧急中断');

@@ -897,9 +897,44 @@ export async function fetchWithSystemProxyFallback(
     ...init,
     signal: callerSignal || AbortSignal.timeout(timeoutMs)
   });
+
+  const runDirectFetch = async () => {
+    const reqRedirect = init.redirect || 'follow';
+    if (!allowedRedirectHosts || reqRedirect !== 'follow') {
+      return fetchImpl(url, buildAttemptInit());
+    }
+    let curUrl = url;
+    const baseHeaders = { ...(init.headers || {}) };
+    const startOrigin = new URL(url).origin;
+    for (let hop = 0; hop < 5; hop++) {
+      const attemptInit = buildAttemptInit();
+      const hdrs = { ...baseHeaders };
+      if (new URL(curUrl).origin !== startOrigin) {
+        delete hdrs.Authorization;
+        delete hdrs.authorization;
+      }
+      const res = await fetchImpl(curUrl, { ...attemptInit, headers: hdrs, redirect: 'manual' });
+      if (!res || res.status < 300 || res.status >= 400) {
+        return res;
+      }
+      const loc = res.headers?.get?.('location') || '';
+      if (!loc) return res;
+      const nextUrlObj = new URL(loc, curUrl);
+      if (nextUrlObj.protocol !== 'https:') {
+        throw Object.assign(new Error(`拒绝非 HTTPS 重定向: ${nextUrlObj.protocol}`), { code: 'UNTRUSTED_REDIRECT_HOST' });
+      }
+      const nextHost = nextUrlObj.hostname.toLowerCase();
+      if (!allowedRedirectHosts.has(nextHost)) {
+        throw Object.assign(new Error(`拒绝不受信任的重定向域名: ${nextHost}`), { code: 'UNTRUSTED_REDIRECT_HOST' });
+      }
+      curUrl = nextUrlObj.toString();
+    }
+    throw new Error('重定向次数超限');
+  };
+
   const isDefaultFetch = fetchImpl === globalThis.fetch;
   if (!isDefaultFetch && !proxyOpts) {
-    return fetchImpl(url, buildAttemptInit());
+    return runDirectFetch();
   }
 
   const isDeadProxy = (pUrl) => {
@@ -939,14 +974,14 @@ export async function fetchWithSystemProxyFallback(
       if (proxyErr?.proxyTransportError && !proxyOpts) {
         deadProxyCooldownByUrl.set(proxyUrl, Date.now() + WIN_PROXY_CACHE_TTL_MS);
       }
-      return fetchImpl(url, buildAttemptInit());
+      return runDirectFetch();
     }
   }
 
   try {
-    return await fetchImpl(url, buildAttemptInit());
+    return await runDirectFetch();
   } catch (directErr) {
-    if (callerSignal?.aborted) throw directErr;
+    if (directErr?.code === 'UNTRUSTED_REDIRECT_HOST' || callerSignal?.aborted) throw directErr;
     const freshProxy = await resolveEffectiveProxyForUrl(url, { ...(proxyOpts || {}), force: true });
     if (!freshProxy) throw directErr;
     deadProxyCooldownByUrl.delete(freshProxy);

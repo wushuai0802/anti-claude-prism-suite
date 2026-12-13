@@ -546,13 +546,21 @@ export function createCodexSubagentManager({
 
   function cancelTask(taskId) {
     const id = String(taskId || '').trim();
-    if (!tasks.has(id)) refreshTaskHistory();
+    refreshTaskHistory();
     const rec = tasks.get(id);
     if (!rec) {
       return { ok: false, code: 'TASK_NOT_FOUND', error: `未找到 Codex 子代理任务: ${id}` };
     }
     const handle = activeChildren.get(id);
     if (!handle) {
+      if (rec.status === 'running') {
+        return {
+          ok: false,
+          code: 'TASK_OWNED_BY_OTHER_PROCESS',
+          error: '该 Codex 任务由另一个 MCP 进程持有并仍在运行，无法从当前进程直接中止',
+          task: sanitizeTaskView(rec)
+        };
+      }
       return { ok: true, alreadyFinished: true, task: sanitizeTaskView(rec) };
     }
     if (handle.timer) clearTimeout(handle.timer);

@@ -38,13 +38,52 @@ const PURGE_USER_DATA_FILES = [
   'handoff-memory.sqlite-wal',
   'handoff-memory.sqlite-shm',
   'handoff-memories.jsonl',
+  'handoff-catalog.json',
+  'handoff-snapshot.json',
+  'accounts.json',
   'accounts-registry.json',
+  'codex-subagent.json',
+  'codex-subagent-tasks.json',
+  'telemetry-ledger-v1.json',
+  'github-etag-cache.json',
+  'upstream-cache.json',
+  'install-mode.json',
   'files-state.json',
   'self-update-state.json',
   'cua-tools-state.json',
   'cua-settings.json',
   'cua-vault.dpapi'
 ];
+
+function detectIsWslEnv() {
+  if (process.platform !== 'linux') return false;
+  if (process.env.WSL_DISTRO_NAME || process.env.WSL_INTEROP) return true;
+  try {
+    return /microsoft|wsl/i.test(fs.readFileSync('/proc/version', 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeWslDistroName(raw) {
+  return String(raw || 'wsl').replace(/[^a-zA-Z0-9._-]+/g, '-') || 'wsl';
+}
+
+function resolveCmdkeyExecutable() {
+  if (process.platform === 'win32') {
+    const exe = getWinSystem32Exe('cmdkey.exe');
+    return fs.existsSync(exe) ? exe : '';
+  }
+  if (process.platform === 'linux' && detectIsWslEnv()) {
+    for (const cand of [
+      '/mnt/c/Windows/System32/cmdkey.exe',
+      '/mnt/c/WINDOWS/System32/cmdkey.exe'
+    ]) {
+      if (fs.existsSync(cand)) return cand;
+    }
+  }
+  return '';
+}
 const WIN_NM_HOST_KEYS = [
   'HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.prism.cua.bridge',
   'HKCU\\Software\\Microsoft\\Edge\\NativeMessagingHosts\\com.prism.cua.bridge'
@@ -335,36 +374,40 @@ export function uninstallPlugin({ pluginsDir = resolvePluginsDir() } = {}) {
     : { targetDir, removed };
 }
 
-function collectKnownCredentialTargetsFromDisk(dirs) {
+function collectKnownCredentialTargetsFromDisk(dirs, { isWsl = detectIsWslEnv(), wslDistro = process.env.WSL_DISTRO_NAME || '' } = {}) {
   const targets = new Set();
+  const cleanDistro = isWsl ? sanitizeWslDistroName(wslDistro || 'wsl') : '';
+  const readJsonClean = (filePath) => {
+    const st = fs.lstatSync(filePath, { throwIfNoEntry: false });
+    if (!st || !st.isFile() || st.isSymbolicLink()) return null;
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+    return JSON.parse(raw);
+  };
+
   for (const dir of dirs) {
     if (!dir) continue;
-    try {
-      const regPath = path.join(dir, 'accounts-registry.json');
-      const regLst = fs.lstatSync(regPath, { throwIfNoEntry: false });
-      if (regLst && regLst.isFile() && !regLst.isSymbolicLink()) {
-        const parsed = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+    const dirIsWinMount = process.platform === 'linux' && /^\/mnt\/[a-z]\//i.test(path.resolve(dir));
+    const useWslNamespace = Boolean(isWsl && cleanDistro && !dirIsWinMount);
+    for (const accFileName of ['accounts.json', 'accounts-registry.json']) {
+      try {
+        const parsed = readJsonClean(path.join(dir, accFileName));
         for (const acc of (Array.isArray(parsed?.accounts) ? parsed.accounts : [])) {
           const id = String(acc?.id || '').trim();
           if (id && /^[A-Za-z0-9._-]+$/.test(id)) {
-            targets.add(`prism-suite:account:${id}`);
+            targets.add(useWslNamespace ? `prism-suite:wsl:${cleanDistro}:account:${id}` : `prism-suite:account:${id}`);
           }
         }
-      }
-    } catch {}
+      } catch {}
+    }
     try {
-      const profPath = path.join(dir, 'prism-profile.json');
-      const profLst = fs.lstatSync(profPath, { throwIfNoEntry: false });
-      if (profLst && profLst.isFile() && !profLst.isSymbolicLink()) {
-        const parsed = JSON.parse(fs.readFileSync(profPath, 'utf8'));
-        const provs = Array.isArray(parsed?.providers)
-          ? parsed.providers
-          : (parsed?.providers && typeof parsed.providers === 'object' ? Object.values(parsed.providers) : []);
-        for (const prov of provs) {
-          const id = String(prov?.id || '').trim();
-          if (id && /^[A-Za-z0-9._-]+$/.test(id)) {
-            targets.add(`prism-suite:provider:${id}`);
-          }
+      const parsed = readJsonClean(path.join(dir, 'prism-profile.json'));
+      const provs = Array.isArray(parsed?.providers)
+        ? parsed.providers
+        : (parsed?.providers && typeof parsed.providers === 'object' ? Object.values(parsed.providers) : []);
+      for (const prov of provs) {
+        const id = String(prov?.id || '').trim();
+        if (id && /^[A-Za-z0-9._-]+$/.test(id)) {
+          targets.add(useWslNamespace ? `prism-suite:wsl:${cleanDistro}:provider:${id}` : `prism-suite:provider:${id}`);
         }
       }
     } catch {}
@@ -372,36 +415,65 @@ function collectKnownCredentialTargetsFromDisk(dirs) {
   return targets;
 }
 
-function purgeOsVaultCredentials(knownTargets, deleteCredential) {
+function purgeOsVaultCredentials(
+  knownTargets,
+  deleteCredential,
+  { isWsl = detectIsWslEnv(), wslDistro = process.env.WSL_DISTRO_NAME || '' } = {}
+) {
   const purgedTargets = [];
+  const failedCredentials = [];
   const targets = new Set(knownTargets);
+  const validTargetRe = /^prism-suite:(?:wsl:[A-Za-z0-9._-]+:)?(?:account|provider):[A-Za-z0-9._-]+$/i;
 
   if (typeof deleteCredential === 'function') {
     for (const t of targets) {
+      if (!validTargetRe.test(t)) continue;
       try {
         if (deleteCredential(t) !== false) purgedTargets.push(t);
-      } catch {}
+        else failedCredentials.push(t);
+      } catch {
+        failedCredentials.push(t);
+      }
     }
-    return purgedTargets;
+    return { purgedTargets, failedCredentials };
   }
 
-  if (process.platform === 'win32') {
-    const cmdkeyExe = getWinSystem32Exe('cmdkey.exe');
-    if (fs.existsSync(cmdkeyExe)) {
+  if (process.platform === 'win32' || (process.platform === 'linux' && isWsl)) {
+    const cmdkeyExe = resolveCmdkeyExecutable();
+    if (cmdkeyExe) {
+      const cleanDistro = isWsl ? sanitizeWslDistroName(wslDistro || 'wsl') : '';
+      const wslPrefix = cleanDistro ? `prism-suite:wsl:${cleanDistro}:`.toLowerCase() : '';
+      const listFilter = (process.platform === 'linux' && isWsl && cleanDistro)
+        ? `/list:prism-suite:wsl:${cleanDistro}:*`
+        : '/list:prism-suite:*';
       try {
-        const listOut = execFileSync(cmdkeyExe, ['/list:prism-suite:*'], {
+        const listOut = execFileSync(cmdkeyExe, [listFilter], {
           encoding: 'utf8',
           windowsHide: true,
           timeout: 5000,
           stdio: ['ignore', 'pipe', 'ignore']
         });
         for (const line of String(listOut || '').split(/\r?\n/)) {
-          const m = line.match(/(prism-suite:(?:account|provider):[A-Za-z0-9._-]+)/i);
-          if (m) targets.add(m[1]);
+          const m = line.match(/(prism-suite:(?:wsl:[A-Za-z0-9._-]+:)?(?:account|provider):[A-Za-z0-9._-]+)/i);
+          if (!m) continue;
+          const foundTarget = m[1];
+          if (process.platform === 'linux' && isWsl) {
+            if (wslPrefix && foundTarget.toLowerCase().startsWith(wslPrefix)) {
+              targets.add(foundTarget);
+            }
+          } else if (
+            foundTarget.toLowerCase().startsWith('prism-suite:account:') ||
+            foundTarget.toLowerCase().startsWith('prism-suite:provider:')
+          ) {
+            targets.add(foundTarget);
+          }
         }
       } catch {}
       for (const t of targets) {
-        if (!/^prism-suite:(?:account|provider):[A-Za-z0-9._-]+$/i.test(t)) continue;
+        if (!validTargetRe.test(t)) continue;
+        if (process.platform === 'linux' && isWsl && wslPrefix && !t.toLowerCase().startsWith(wslPrefix)) {
+          continue;
+        }
         try {
           execFileSync(cmdkeyExe, [`/delete:${t}`], {
             windowsHide: true,
@@ -409,48 +481,75 @@ function purgeOsVaultCredentials(knownTargets, deleteCredential) {
             stdio: 'ignore'
           });
           purgedTargets.push(t);
-        } catch {}
+        } catch {
+          failedCredentials.push(t);
+        }
+      }
+    } else {
+      for (const t of targets) {
+        if (validTargetRe.test(t)) failedCredentials.push(t);
       }
     }
   } else if (process.platform === 'darwin') {
     for (const t of targets) {
-      if (!/^prism-suite:(?:account|provider):[A-Za-z0-9._-]+$/i.test(t)) continue;
+      if (!validTargetRe.test(t)) continue;
       try {
         execFileSync('/usr/bin/security', ['delete-generic-password', '-s', t], {
           timeout: 5000,
           stdio: 'ignore'
         });
         purgedTargets.push(t);
-      } catch {}
+      } catch {
+        failedCredentials.push(t);
+      }
     }
   } else if (process.platform === 'linux') {
     for (const t of targets) {
-      if (!/^prism-suite:(?:account|provider):[A-Za-z0-9._-]+$/i.test(t)) continue;
+      if (!validTargetRe.test(t)) continue;
       try {
-        execFileSync('secret-tool', ['clear', 'service', t], {
-          timeout: 5000,
-          stdio: 'ignore'
-        });
-        purgedTargets.push(t);
-      } catch {}
+        let cleared = false;
+        const mAcc = t.match(/^prism-suite:account:([A-Za-z0-9._-]+)$/i);
+        if (mAcc) {
+          try {
+            execFileSync('secret-tool', ['clear', 'service', 'prism-suite', 'account', mAcc[1]], {
+              timeout: 5000,
+              stdio: 'ignore'
+            });
+            cleared = true;
+          } catch {}
+        }
+        try {
+          execFileSync('secret-tool', ['clear', 'service', t], {
+            timeout: 5000,
+            stdio: 'ignore'
+          });
+          cleared = true;
+        } catch {}
+        if (cleared) purgedTargets.push(t);
+        else failedCredentials.push(t);
+      } catch {
+        failedCredentials.push(t);
+      }
     }
   }
 
-  return purgedTargets;
+  return { purgedTargets, failedCredentials };
 }
 
 export function purgeUserData({
   userDir = resolveUserDir(),
   stateDir,
   purgeOsCredentials = false,
-  deleteCredential
+  deleteCredential,
+  isWsl = detectIsWslEnv(),
+  wslDistro = process.env.WSL_DISTRO_NAME || ''
 } = {}) {
   const resolvedUserDir = path.resolve(userDir);
   const resolvedStateDir = stateDir ? path.resolve(stateDir) : resolveStateDirFromUserDir(resolvedUserDir);
   const suiteDir = path.dirname(resolveChromeBridgeTargetDir(resolvedUserDir, resolvedStateDir));
   const candidateDirs = [...new Set([resolvedStateDir, suiteDir])];
 
-  const knownCredTargets = collectKnownCredentialTargetsFromDisk(candidateDirs);
+  const knownCredTargets = collectKnownCredentialTargetsFromDisk(candidateDirs, { isWsl, wslDistro });
   const removedFiles = [];
 
   for (const dir of candidateDirs) {
@@ -482,12 +581,16 @@ export function purgeUserData({
     }
   }
 
-  const removedCredentials = (purgeOsCredentials || typeof deleteCredential === 'function')
-    ? purgeOsVaultCredentials(knownCredTargets, deleteCredential)
-    : [];
+  const credResult = (purgeOsCredentials || typeof deleteCredential === 'function')
+    ? purgeOsVaultCredentials(knownCredTargets, deleteCredential, { isWsl, wslDistro })
+    : { purgedTargets: [], failedCredentials: [] };
 
   tryRemoveEmptyPrismSuiteDir(suiteDir);
-  return { removedFiles, removedCredentials };
+  return {
+    removedFiles,
+    removedCredentials: credResult.purgedTargets,
+    failedCredentials: credResult.failedCredentials
+  };
 }
 
 export function uninstallAll({
@@ -604,8 +707,11 @@ if (isMain) {
     }
   }
   if (res.purged) {
+    const failedSuffix = Array.isArray(res.purged.failedCredentials) && res.purged.failedCredentials.length
+      ? ` (failed: ${res.purged.failedCredentials.join(', ')})`
+      : '';
     console.log(
-      `[Purge] Removed ${res.purged.removedFiles.length} state/cache files and ${res.purged.removedCredentials.length} Prism vault credentials.`
+      `[Purge] Removed ${res.purged.removedFiles.length} state/cache files and ${res.purged.removedCredentials.length} Prism vault credentials${failedSuffix}.`
     );
   }
 }

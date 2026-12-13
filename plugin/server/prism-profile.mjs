@@ -582,6 +582,17 @@ function ensureSafeParentDir0700(dirPath) {
   }
 }
 
+function sleepSyncNonSpin(ms) {
+  const dur = Math.max(1, Math.min(250, Math.round(Number(ms) || 1)));
+  try {
+    if (typeof SharedArrayBuffer === 'function' && typeof Atomics?.wait === 'function') {
+      const view = new Int32Array(new SharedArrayBuffer(4));
+      Atomics.wait(view, 0, 0, dur);
+      return;
+    }
+  } catch {}
+}
+
 function writeJsonAtomic0600(targetPath, dataObj) {
   const dir = path.dirname(targetPath);
   ensureSafeParentDir0700(dir);
@@ -607,7 +618,7 @@ function writeJsonAtomic0600(targetPath, dataObj) {
 
     let renamed = false;
     let lastRenameErr = null;
-    const maxAttempts = process.platform === 'win32' ? 6 : 1;
+    const maxAttempts = process.platform === 'win32' ? 4 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         assertPathNotSymlink(targetPath, '配置文件');
@@ -621,9 +632,8 @@ function writeJsonAtomic0600(targetPath, dataObj) {
           attempt + 1 < maxAttempts &&
           (renameErr?.code === 'EPERM' || renameErr?.code === 'EACCES' || renameErr?.code === 'EBUSY')
         ) {
-          // Bounded sync backoff without deleting targetPath so existing config is never lost on AV/reader lock
-          const waitUntil = Date.now() + 15 * (attempt + 1);
-          while (Date.now() < waitUntil) { /* brief backoff */ }
+          // Bounded kernel-park backoff without CPU spin or deleting targetPath
+          sleepSyncNonSpin(10 * (1 << attempt));
           continue;
         }
         throw renameErr;

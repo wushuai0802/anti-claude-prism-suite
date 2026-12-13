@@ -1350,6 +1350,43 @@ export function createAccountManager(options = {}) {
   const externalQuotaSecretStore = options.externalQuotaSecretStore || (
     typeof vault.asProviderSecretStore === 'function' ? vault.asProviderSecretStore() : null
   );
+  let externalQuotaConfigGen = 0;
+
+  function externalQuotaSourceIdentity(extCfg) {
+    const c = extCfg && typeof extCfg === 'object' ? extCfg : {};
+    return `${c.enabled ? 1 : 0}|${String(c.baseUrl || '')}|${String(c.tokenEnv || '')}|${c.hasVaultToken ? 1 : 0}`;
+  }
+
+  async function readBoundedResponseText(resp, maxBytes) {
+    const declaredLen = Number(resp?.headers?.get?.('content-length') || 0);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+      try { await resp?.body?.cancel?.(); } catch {}
+      throw new Error('AGM 响应体积超过 2MB 安全上限');
+    }
+    if (resp?.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      const chunks = [];
+      let totalBytes = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength) {
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            try { await reader.cancel(); } catch {}
+            throw new Error('AGM 响应体积超过 2MB 安全上限');
+          }
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        }
+      }
+      return Buffer.concat(chunks, totalBytes).toString('utf8');
+    }
+    const rawText = await resp.text();
+    if (Buffer.byteLength(rawText, 'utf8') > maxBytes) {
+      throw new Error('AGM 响应体积超过 2MB 安全上限');
+    }
+    return rawText;
+  }
   const serverPid = Number(options.serverPid) || process.pid;
   const serverBootMs = Number.isFinite(Number(options.serverBootMs))
     ? Number(options.serverBootMs)
@@ -2169,6 +2206,7 @@ export function createAccountManager(options = {}) {
       });
     }
 
+    externalQuotaConfigGen += 1;
     state.externalQuotaSource = normalized;
     saveState(state);
     const hasEnvToken = Boolean(normalized.tokenEnv && String(process.env[normalized.tokenEnv] || '').trim());
@@ -2183,8 +2221,10 @@ export function createAccountManager(options = {}) {
   }
 
   async function syncExternalQuotaSource({ force = false, fetchFn = null, timeoutMs = DEFAULT_EXTERNAL_QUOTA_TIMEOUT_MS } = {}) {
+    const startedGen = externalQuotaConfigGen;
     const state = loadState();
     const cfg = normalizeExternalQuotaSource(state.externalQuotaSource);
+    const startedIdentity = externalQuotaSourceIdentity(cfg);
     if (!cfg.enabled || !cfg.baseUrl) {
       return {
         ok: false,
@@ -2253,10 +2293,7 @@ export function createAccountManager(options = {}) {
       if (!resp.ok) {
         throw new Error(`AGM 额度接口返回 HTTP ${resp.status}`);
       }
-      const rawText = await resp.text();
-      if (Buffer.byteLength(rawText, 'utf8') > MAX_EXTERNAL_QUOTA_BYTES) {
-        throw new Error('AGM 响应体积超过 2MB 安全上限');
-      }
+      const rawText = await readBoundedResponseText(resp, MAX_EXTERNAL_QUOTA_BYTES);
       let parsed;
       try {
         parsed = JSON.parse(rawText);
@@ -2278,8 +2315,21 @@ export function createAccountManager(options = {}) {
         }
       }
 
-      // Re-read fresh state right before saving so concurrent account switches are never overwritten
+      // Re-read fresh state right before saving so concurrent account switches or source changes are never overwritten
       const freshState = loadState();
+      const freshExt = normalizeExternalQuotaSource(freshState.externalQuotaSource);
+      if (startedGen !== externalQuotaConfigGen || externalQuotaSourceIdentity(freshExt) !== startedIdentity) {
+        return {
+          ok: false,
+          skipped: true,
+          stale: true,
+          reason: 'SOURCE_CHANGED',
+          externalQuotaSource: {
+            ...freshExt,
+            hasToken: Boolean(freshExt.hasVaultToken || (freshExt.tokenEnv && String(process.env[freshExt.tokenEnv] || '').trim()))
+          }
+        };
+      }
       const updatedIds = [];
       let matchedCount = 0;
 
@@ -2379,6 +2429,20 @@ export function createAccountManager(options = {}) {
         : String(err?.message || err);
       const safeErr = redactMemoryText(rawMsg).slice(0, 240);
       const freshState = loadState();
+      const freshExt = normalizeExternalQuotaSource(freshState.externalQuotaSource);
+      if (startedGen !== externalQuotaConfigGen || externalQuotaSourceIdentity(freshExt) !== startedIdentity) {
+        return {
+          ok: false,
+          skipped: true,
+          stale: true,
+          reason: 'SOURCE_CHANGED',
+          error: safeErr,
+          externalQuotaSource: {
+            ...freshExt,
+            hasToken: Boolean(freshExt.hasVaultToken || (freshExt.tokenEnv && String(process.env[freshExt.tokenEnv] || '').trim()))
+          }
+        };
+      }
       const nextExt = normalizeExternalQuotaSource({ lastError: safeErr }, freshState.externalQuotaSource);
       freshState.externalQuotaSource = nextExt;
       try { saveState(freshState); } catch {}
