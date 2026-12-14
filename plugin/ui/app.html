@@ -3415,6 +3415,7 @@
               <button type="button" id="btn-tel-sub-live" class="seg-btn is-active" data-tel-sub="live">⚡ 实时监控</button>
               <button type="button" id="btn-tel-sub-ana" class="seg-btn" data-tel-sub="analytics">📊 用量统计</button>
               <button type="button" id="btn-tel-sub-codex" class="seg-btn" data-tel-sub="codex" title="安全收敛版 Codex CLI 外部子代理（默认关闭 · 零耗 Antigravity 额度）">🤖 Codex 子代理</button>
+              <button type="button" id="btn-tel-sub-claude" class="seg-btn" data-tel-sub="claude" title="Claude Code CLI · 非 OS 沙箱 外部子代理（默认关闭 · 零耗 Antigravity 额度）">🤖 Claude 子代理</button>
             </div>
             <div style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;">
               <span id="tel-codex-quota-pill" class="pill" style="display:none;font-size:11px;"></span>
@@ -3430,6 +3431,9 @@
           </div>
           <div id="codex-subagent-wrap" class="list-scroll relay-scroll" hidden>
             <div class="empty-state">正在检测本机 Codex CLI 与安全边界配置…</div>
+          </div>
+          <div id="claude-subagent-wrap" class="list-scroll relay-scroll" hidden>
+            <div class="empty-state">正在检测本机 Claude CLI 与安全边界配置…</div>
           </div>
         </section>
       </div>
@@ -3712,6 +3716,26 @@
             resumeSessionId: ''
           }
         },
+        claudeSubagent: {
+          loaded: false,
+          loading: false,
+          saving: false,
+          dispatching: false,
+          inFlight: false,
+          reqSeq: 0,
+          data: null,
+          lastError: '',
+          pollTimer: null,
+          draft: {
+            cwd: '',
+            prompt: '',
+            permission: '',
+            model: '',
+            worktree: null,
+            ephemeral: null,
+            resumeSessionId: ''
+          }
+        },
         preview: {
           visible: false,
           userClosedInWideByTab: {
@@ -3859,6 +3883,8 @@
       const btnTelSubAna = $('btn-tel-sub-ana');
       const btnTelSubCodex = $('btn-tel-sub-codex');
       const codexSubagentWrap = $('codex-subagent-wrap');
+      const btnTelSubClaude = $('btn-tel-sub-claude');
+      const claudeSubagentWrap = $('claude-subagent-wrap');
       const btnTelCurrency = $('btn-tel-currency');
       const btnTelCopyMd = $('btn-tel-copy-md');
       const btnTelExportCsv = $('btn-tel-export-csv');
@@ -7624,7 +7650,7 @@
           accountsWrap.innerHTML = isStaleServer
             ? `<article class="relay-card is-warn">` +
                 `<div class="relay-card-head"><span class="relay-title">🔄 后台插件进程仍为旧版本</span><button type="button" class="mini-btn is-primary" data-acc-action="reload-tab">重新检测</button></div>` +
-                `<p class="relay-sub">界面已更新到 v1.3.5，但当前驻留的 <code>prism-files</code> 插件后台还是热部署前启动的旧进程。</p>` +
+                `<p class="relay-sub">界面已更新到 v1.3.6，但当前驻留的 <code>prism-files</code> 插件后台还是热部署前启动的旧进程。</p>` +
                 `<p class="relay-sub"><strong>生效方法：</strong>在 <strong>Plugins Manager</strong> 中把 <code>prism-files</code> 关闭再重新开启，或直接重启一次 Antigravity 即可恢复。</p>` +
                 `<p class="relay-sub" style="opacity:0.78;">原始信息：<code>${escapeHtml(st.error)}</code></p>` +
               `</article>`
@@ -8700,7 +8726,7 @@
               ? `<span class="pill pill-warn">新版本 ${escapeHtml(suInfo.latestTag)}</span>`
               : st.radarLoading
                 ? '<span class="pill">检查中</span>'
-                : (rad?.summary?.high ? `<span class="pill pill-danger">上游重要 ${rad.summary.high}</span>` : '<span class="pill">v1.3.5</span>');
+                : (rad?.summary?.high ? `<span class="pill pill-danger">上游重要 ${rad.summary.high}</span>` : '<span class="pill">v1.3.6</span>');
         const expSnap = st.exposure || null;
         const expMcp = expSnap?.mcpExposure || appState.prefs?.mcpExposure || { fileTools: true, memoryTools: true, modelHubTools: true };
         const activeMcpCnt = (expMcp.fileTools !== false ? 2 : 0) + (expMcp.memoryTools !== false ? 4 : 0) + (expMcp.modelHubTools !== false ? 2 : 0);
@@ -8896,7 +8922,7 @@
           cuaWrap.innerHTML = isStaleServer
             ? `<article class="relay-card is-warn">` +
                 `<div class="relay-card-head"><span class="relay-title">🔄 后台插件进程仍为旧版本</span><button type="button" class="mini-btn is-primary" data-cua-action="refresh">重新检测</button></div>` +
-                `<p class="relay-sub">界面已更新到 v1.3.5，但当前驻留的 <code>prism-files</code> 插件后台还是热部署前启动的旧进程；请在 Plugins Manager 重载插件或重启一次 Antigravity。</p>` +
+                `<p class="relay-sub">界面已更新到 v1.3.6，但当前驻留的 <code>prism-files</code> 插件后台还是热部署前启动的旧进程；请在 Plugins Manager 重载插件或重启一次 Antigravity。</p>` +
               `</article>`
             : `<article class="relay-card is-warn">` +
                 `<div class="relay-card-head"><span class="relay-title">读取电脑操控状态失败</span><button type="button" class="mini-btn is-primary" data-cua-action="refresh">重试</button></div>` +
@@ -9951,6 +9977,24 @@
         const st = appState.telemetry;
         const seq = ++st.reqSeq;
         const wantedSubView = st.subView;
+        if (wantedSubView !== 'claude') {
+          captureClaudeDraftFromDom();
+          if (claudeSubagentWrap) claudeSubagentWrap.hidden = true;
+          if (btnTelSubClaude) btnTelSubClaude.classList.remove('is-active');
+          stopClaudeSubagentPolling();
+        }
+        if (wantedSubView === 'claude') {
+          if (btnTelSubLive) btnTelSubLive.classList.remove('is-active');
+          if (btnTelSubAna) btnTelSubAna.classList.remove('is-active');
+          if (btnTelSubCodex) btnTelSubCodex.classList.remove('is-active');
+          if (btnTelSubClaude) btnTelSubClaude.classList.add('is-active');
+          if (codexSubagentWrap) codexSubagentWrap.hidden = true;
+          if (telemetryWrap) telemetryWrap.hidden = true;
+          if (claudeSubagentWrap) claudeSubagentWrap.hidden = false;
+          stopCodexSubagentPolling();
+          await loadClaudeSubagentStatus({ forceProbe: Boolean(force) });
+          return;
+        }
         if (wantedSubView === 'codex') {
           if (btnTelSubLive) btnTelSubLive.classList.remove('is-active');
           if (btnTelSubAna) btnTelSubAna.classList.remove('is-active');
@@ -10142,6 +10186,14 @@
         if (btnTelSubLive) btnTelSubLive.classList.toggle('is-active', st.subView === 'live');
         if (btnTelSubAna) btnTelSubAna.classList.toggle('is-active', st.subView === 'analytics');
         if (btnTelSubCodex) btnTelSubCodex.classList.toggle('is-active', st.subView === 'codex');
+        if (btnTelSubClaude) btnTelSubClaude.classList.toggle('is-active', st.subView === 'claude');
+        if (claudeSubagentWrap) claudeSubagentWrap.hidden = st.subView !== 'claude';
+        if (st.subView === 'claude') {
+          telemetryWrap.hidden = true;
+          if (codexSubagentWrap) codexSubagentWrap.hidden = true;
+          renderClaudeSubagentView();
+          return;
+        }
         if (st.subView === 'codex') {
           telemetryWrap.hidden = true;
           if (codexSubagentWrap) codexSubagentWrap.hidden = false;
@@ -10998,6 +11050,443 @@
           }
         }, { signal });
       }
+      function stopClaudeSubagentPolling() {
+        if (appState.claudeSubagent.pollTimer) {
+          clearTimeout(appState.claudeSubagent.pollTimer);
+          appState.claudeSubagent.pollTimer = null;
+        }
+      }
+
+      function syncClaudeSubagentPolling() {
+        const cls = appState.claudeSubagent;
+        const hasRunning = Number(cls.data?.runningCount || 0) > 0;
+        const shouldPoll = appState.activeTab === 'telemetry' && appState.telemetry.subView === 'claude' && hasRunning;
+        if (shouldPoll && !cls.pollTimer && !cls.inFlight) {
+          cls.pollTimer = setTimeout(() => {
+            cls.pollTimer = null;
+            if (appState.activeTab !== 'telemetry' || appState.telemetry.subView !== 'claude') {
+              return;
+            }
+            loadClaudeSubagentStatus({ forceProbe: false, silent: true });
+          }, 2500);
+        } else if (!shouldPoll) {
+          stopClaudeSubagentPolling();
+        }
+      }
+
+      function captureClaudeDraftFromDom() {
+        if (!claudeSubagentWrap) return;
+        const draft = appState.claudeSubagent.draft;
+        const cwdEl = claudeSubagentWrap.querySelector('#cls-task-cwd');
+        const promptEl = claudeSubagentWrap.querySelector('#cls-task-prompt');
+        const permEl = claudeSubagentWrap.querySelector('#cls-task-perm');
+        const modelEl = claudeSubagentWrap.querySelector('#cls-task-model');
+        const wtEl = claudeSubagentWrap.querySelector('#cls-task-worktree');
+        const ephEl = claudeSubagentWrap.querySelector('#cls-task-ephemeral');
+        const resEl = claudeSubagentWrap.querySelector('#cls-task-resume');
+        if (cwdEl) draft.cwd = cwdEl.value;
+        if (promptEl) draft.prompt = promptEl.value;
+        if (permEl) draft.permission = permEl.value;
+        if (modelEl) draft.model = modelEl.value;
+        if (wtEl) draft.worktree = wtEl.checked;
+        if (ephEl) draft.ephemeral = ephEl.checked;
+        if (resEl) draft.resumeSessionId = resEl.value;
+      }
+
+      async function loadClaudeSubagentStatus({ forceProbe = false, silent = false } = {}) {
+        const cls = appState.claudeSubagent;
+        if (silent && cls.inFlight) return;
+        captureClaudeDraftFromDom();
+        stopClaudeSubagentPolling();
+        const mySeq = ++cls.reqSeq;
+        cls.inFlight = true;
+        if (!silent) {
+          cls.loading = true;
+          cls.lastError = '';
+          renderClaudeSubagentView();
+        }
+        try {
+          const res = await callServerTool('claude_subagent_status', { forceProbe: Boolean(forceProbe) }, 12000);
+          if (mySeq !== cls.reqSeq) return;
+          const data = res?.structuredContent || res || null;
+          if (data && data.ok) {
+            cls.data = data.status || data;
+            cls.loaded = true;
+            cls.lastError = '';
+          } else {
+            cls.lastError = data?.error || '读取 Claude 外部子代理状态失败';
+          }
+        } catch (err) {
+          if (mySeq !== cls.reqSeq) return;
+          cls.lastError = String(err?.message || err || '调用失败');
+        } finally {
+          if (mySeq === cls.reqSeq) {
+            cls.inFlight = false;
+            cls.loading = false;
+            renderClaudeSubagentView({ historyOnly: silent });
+            syncClaudeSubagentPolling();
+          }
+        }
+      }
+
+      async function saveClaudeSubagentConfig(patch, toastMsg = '已保存 Claude 外部子代理策略') {
+        const cls = appState.claudeSubagent;
+        captureClaudeDraftFromDom();
+        cls.saving = true;
+        renderClaudeSubagentView();
+        try {
+          const res = await callServerTool('claude_subagent_config', patch, 8000);
+          const data = res?.structuredContent || res || null;
+          if (data && data.ok) {
+            cls.data = data.status || data;
+            cls.loaded = true;
+            cls.lastError = '';
+            // Apply newly saved defaults to the next task without retaining a high-risk choice.
+            cls.draft.permission = '';
+            if (!cls.draft.resumeSessionId) {
+              cls.draft.worktree = null;
+              cls.draft.ephemeral = null;
+            }
+            showToast(toastMsg);
+          } else {
+            showToast(data?.error || '保存失败');
+          }
+        } catch (err) {
+          showToast(`保存失败：${err?.message || err}`);
+        } finally {
+          cls.saving = false;
+          renderClaudeSubagentView();
+          syncClaudeSubagentPolling();
+        }
+      }
+
+      async function dispatchClaudeSubagentTask() {
+        const cls = appState.claudeSubagent;
+        captureClaudeDraftFromDom();
+        const draft = cls.draft;
+        const prompt = String(draft.prompt || '').trim();
+        if (prompt.length < 2) {
+          showToast('请先填写清晰的 Claude 执行指令');
+          return;
+        }
+        const cfg = cls.data?.config || {};
+        if (cls.dispatching || cls.saving || !cfg.enabled) return;
+        if (draft.resumeSessionId && (draft.ephemeral || draft.worktree)) {
+          showToast('续接时请关闭本次 worktree 和无痕选项');
+          return;
+        }
+        cls.dispatching = true;
+        renderClaudeSubagentView();
+        try {
+          const payload = {
+            prompt,
+            cwd: String(draft.cwd || '').trim() || undefined,
+            permission: draft.permission || cfg.defaultPermission || 'workspace-write',
+            model: String(draft.model || '').trim() || undefined,
+            worktree: draft.worktree === null ? Boolean(cfg.defaultWorktree) : Boolean(draft.worktree),
+            ephemeral: draft.ephemeral === null ? Boolean(cfg.defaultEphemeral) : Boolean(draft.ephemeral),
+            resumeSessionId: String(draft.resumeSessionId || '').trim() || undefined,
+            wait: false
+          };
+          const res = await callServerTool('claude_subagent_run', payload, 15000);
+          const out = res?.structuredContent || res || null;
+          if (!out || !out.ok) {
+            showToast(out?.error || '派发失败');
+          } else {
+            draft.prompt = '';
+            draft.permission = '';
+            renderClaudeSubagentView();
+            showToast(`已后台派发给本机 Claude（${out.task?.id || '运行中'}）`);
+            await loadClaudeSubagentStatus({ forceProbe: false, silent: true });
+          }
+        } catch (err) {
+          showToast(`派发失败：${err?.message || err}`);
+        } finally {
+          cls.dispatching = false;
+          if (draft.permission === 'full-access') draft.permission = '';
+          renderClaudeSubagentView();
+          syncClaudeSubagentPolling();
+        }
+      }
+
+      async function cancelClaudeSubagentTask(taskId) {
+        if (!taskId) return;
+        try {
+          const res = await callServerTool('claude_subagent_cancel', { taskId }, 8000);
+          const out = res?.structuredContent || res || null;
+          showToast(out?.ok ? `已中止任务 ${taskId}` : (out?.error || '中止失败'));
+          await loadClaudeSubagentStatus({ forceProbe: false, silent: true });
+        } catch (err) {
+          showToast(`中止失败：${err?.message || err}`);
+        }
+      }
+
+      function renderClaudeSubagentView({ historyOnly = false } = {}) {
+        if (!claudeSubagentWrap) return;
+        const cls = appState.claudeSubagent;
+        if (btnTelSubClaude) {
+          const on = Boolean(cls.data?.config?.enabled);
+          const running = Number(cls.data?.runningCount || 0);
+          btnTelSubClaude.textContent = running > 0 ? `🤖 Claude (${running})` : (on ? '🤖 Claude ✓' : '🤖 Claude 子代理');
+        }
+        if (cls.loading && !cls.loaded) {
+          claudeSubagentWrap.innerHTML = '<div class="empty-state">正在检测本机 Claude CLI 与安全边界配置…</div>';
+          return;
+        }
+        const status = cls.data;
+        if (!status || !status.ok) {
+          claudeSubagentWrap.innerHTML = `<div class="empty-state">无法加载 Claude 外部子代理状态${cls.lastError ? `：${escapeHtml(cls.lastError)}` : ''}<div style="margin-top:10px;"><button type="button" class="ctrl-btn" data-cls-refresh="1">↻ 重试检测</button></div></div>`;
+          return;
+        }
+        const cfg = status.config || {};
+        const cli = status.cli || {};
+        const tasks = Array.isArray(status.tasks) ? status.tasks : [];
+        const draft = cls.draft;
+        const effCwd = draft.cwd || appState.browse?.dir || '';
+        const effPerm = draft.permission === 'full-access' && !cfg.allowFullAccessCeiling
+          ? cfg.defaultPermission : draft.permission || cfg.defaultPermission || 'workspace-write';
+        const effWt = draft.worktree === null ? Boolean(cfg.defaultWorktree) : Boolean(draft.worktree);
+        const effEph = draft.ephemeral === null ? Boolean(cfg.defaultEphemeral) : Boolean(draft.ephemeral);
+
+        const cliBadge = cli.available
+          ? `<span class="pill" style="background:rgba(16,185,129,0.14);color:#10b981;border-color:rgba(16,185,129,0.35);">● ${escapeHtml(cli.version || 'claude-cli 可用')} (${escapeHtml(cli.mode || 'local')})</span>`
+          : `<span class="pill pill-warn">○ 未检测到本机 claude CLI</span>`;
+        const enabledBadge = cfg.enabled
+          ? `<span class="pill" style="background:rgba(99,102,241,0.14);color:#6366f1;border-color:rgba(99,102,241,0.35);">已开启 · MCP 工具 prism_claude_subagent 可见</span>`
+          : `<span class="pill">默认关闭 · 不占用 MCP 工具面</span>`;
+
+        const statusMeta = {
+          running: { label: '运行中', color: '#0ea5e9' },
+          completed: { label: '已完成', color: '#10b981' },
+          failed: { label: '失败', color: '#ef4444' },
+          timeout: { label: '超时中止', color: '#f59e0b' },
+          cancelled: { label: '已取消', color: '#64748b' },
+          interrupted: { label: '已中断', color: '#64748b' }
+        };
+
+        const tasksHtml = tasks.length
+          ? tasks.map((tk) => {
+              const sm = statusMeta[tk.status] || { label: tk.status || '未知', color: '#64748b' };
+              const dur = tk.durationMs ? `${(tk.durationMs / 1000).toFixed(1)}s` : (tk.status === 'running' ? '进行中…' : '—');
+              const bodyText = [tk.error, tk.output || tk.outputPreview].filter(Boolean).join('\n');
+              return `<div class="tel-card" style="padding:10px 12px;margin-top:8px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="pill" style="color:${sm.color};border-color:${sm.color}44;">${escapeHtml(sm.label)}</span>
+                    <strong style="font-size:12px;">${escapeHtml(tk.id)}</strong>
+                    <span class="pill" style="font-size:10.5px;">${escapeHtml(tk.permission || 'workspace-write')}</span>
+                    ${tk.worktree ? '<span class="pill" style="font-size:10.5px;">worktree</span>' : ''}
+                    <span style="font-size:11px;opacity:0.72;">${escapeHtml(dur)}</span>
+                  </div>
+                  <div style="display:inline-flex;align-items:center;gap:5px;">
+                    ${cfg.enabled && tk.status === 'completed' && tk.sessionId && !tk.ephemeral ? `<button type="button" class="ctrl-btn" data-cls-resume="${escapeHtml(tk.sessionId)}" title="填入续接会话 ID，多轮复用同一 Claude 会话">续接</button>` : ''}
+                    ${bodyText ? `<button type="button" class="ctrl-btn" data-cls-copy="${escapeHtml(tk.id)}">复制结果</button>` : ''}
+                    ${tk.status === 'running' ? `<button type="button" class="ctrl-btn" style="color:#ef4444;border-color:rgba(239,68,68,0.4);" data-cls-cancel="${escapeHtml(tk.id)}">■ 中止</button>` : ''}
+                  </div>
+                </div>
+                <div style="font-size:11.5px;opacity:0.78;margin-top:5px;word-break:break-all;">目录：<code>${escapeHtml(tk.executionCwd || tk.cwd || '')}</code>${tk.ephemeral ? ' · 无痕' : tk.sessionId ? ` · 会话 <code>${escapeHtml(tk.sessionId)}</code>` : ''}</div>
+                <div style="font-size:11px;opacity:0.75;">${tk.usage ? `用量：输入 ${Number(tk.usage.input_tokens || 0)} / 输出 ${Number(tk.usage.output_tokens || 0)} token` : ''}</div>
+                <div style="font-size:12px;margin-top:4px;">指令：${escapeHtml(tk.promptPreview || '')}</div>
+                ${bodyText ? `<pre style="margin:6px 0 0;padding:8px 10px;border-radius:8px;background:var(--bg-subtle,rgba(128,128,128,0.08));font-size:11.5px;white-space:pre-wrap;word-break:break-word;max-height:180px;overflow:auto;">${escapeHtml(bodyText)}</pre>` : ''}
+              </div>`;
+            }).join('')
+          : '<div class="empty-state" style="padding:18px 12px;">暂无 Claude 外部子代理任务记录</div>';
+
+        const history = claudeSubagentWrap.querySelector('#cls-history');
+        if (historyOnly && history && Boolean(claudeSubagentWrap.querySelector('#cls-task-prompt')) === Boolean(cfg.enabled)) {
+          // Do not replace active fields, lose focus or revert unsaved settings during polling.
+          history.innerHTML = tasksHtml;
+          claudeSubagentWrap.querySelector('#cls-history-count').textContent = String(tasks.length);
+          claudeSubagentWrap.querySelector('#cls-running').textContent = String(Number(status.runningCount || 0));
+          return;
+        }
+        claudeSubagentWrap.innerHTML = `<div class="tel-stage">
+          <div class="tel-card">
+            <div class="tel-card-hdr" style="flex-wrap:wrap;gap:8px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="tel-card-title">🤖 本机 Claude Code 子代理</span>
+                ${cliBadge}
+                ${enabledBadge}
+              </div>
+              <div style="display:inline-flex;align-items:center;gap:6px;">
+                <button type="button" class="ctrl-btn" data-cls-refresh="1">↻ 重新检测</button>
+                <button type="button" class="ctrl-btn ${cfg.enabled ? '' : 'is-primary'}" data-cls-toggle-enable="1" ${cls.saving ? 'disabled' : ''}>${cfg.enabled ? '关闭子代理' : '开启子代理'}</button>
+              </div>
+            </div>
+            <div style="font-size:12px;opacity:0.82;line-height:1.55;margin-top:6px;">
+              使用本机 Claude Code 配置与额度。普通任务不开放命令行，外部 MCP 已隔离。<b>Claude Code 没有 OS 级沙箱</b>，仅向可信项目派单。
+            </div>
+            ${!cli.available && cli.error ? `<div style="margin-top:6px;font-size:11.5px;color:#f59e0b;">检测信息：${escapeHtml(cli.error)}</div>` : ''}
+          </div>
+
+          <div class="tel-card">
+            <div class="tel-card-hdr">
+              <span class="tel-card-title">🛡️ 权限边界与默认策略</span>
+              <button type="button" class="ctrl-btn is-primary" data-cls-save-cfg="1" ${cls.saving ? 'disabled' : ''}>${cls.saving ? '保存中…' : '保存策略'}</button>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin-top:8px;font-size:12px;">
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>默认工具权限（非 OS 沙箱）</span>
+                <select id="cls-cfg-perm" class="tel-select">
+                  <option value="workspace-write" ${cfg.defaultPermission !== 'read-only' ? 'selected' : ''}>workspace-write（acceptEdits · 禁用 Bash）</option>
+                  <option value="read-only" ${cfg.defaultPermission === 'read-only' ? 'selected' : ''}>read-only（plan · 仅 Read/Grep/Glob）</option>
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>默认超时（秒，30–900）</span>
+                <input id="cls-cfg-timeout" type="number" min="30" max="900" class="tel-select" value="${Number(cfg.defaultTimeoutSec || 300)}">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>最大并发数（1–4）</span>
+                <input id="cls-cfg-conc" type="number" min="1" max="4" class="tel-select" value="${Number(cfg.maxConcurrent || 2)}">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>默认模型（可选，留空跟随本机配置）</span>
+                <input id="cls-cfg-model" type="text" class="tel-select" placeholder="例如 sonnet / opus" value="${escapeHtml(cfg.defaultModel || '')}">
+              </label>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;margin-top:10px;font-size:12px;">
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                <input id="cls-cfg-wt" type="checkbox" ${cfg.defaultWorktree ? 'checked' : ''}>
+                <span>默认开启 <code>--worktree</code> 隔离（与主控并行改代码时推荐，隔离编辑，不代表权限沙箱；续接时需关闭并指定原目录）</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                <input id="cls-cfg-eph" type="checkbox" ${cfg.defaultEphemeral ? 'checked' : ''}>
+                <span>默认开启 <code>--no-session-persistence</code>（不写入 Claude 会话历史；仍保留脱敏后的 Prism 调用记录）</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:${cfg.allowFullAccessCeiling ? '#f59e0b' : 'inherit'};">
+                <input id="cls-cfg-full" type="checkbox" ${cfg.allowFullAccessCeiling ? 'checked' : ''}>
+                <span>允许单次显式声明 <code>full-access</code> 上限（高危 · 仍需每次调用显式指定才生效）</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="tel-card">
+            <div class="tel-card-hdr">
+              <span class="tel-card-title">🚀 快捷派单给本机 Claude</span>
+              <span style="font-size:11.5px;opacity:0.75;">运行中 <span id="cls-running">${Number(status.runningCount || 0)}</span> / ${Number(cfg.maxConcurrent || 2)}</span>
+            </div>
+            ${!cfg.enabled ? '<div style="margin-top:8px;font-size:12px;opacity:0.78;">当前已关闭：点击上方「开启子代理」后即可从这里或直接让 AI 通过 <code>prism_claude_subagent</code> 派发任务。</div>' : `
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-top:8px;font-size:12px;">
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>目标项目目录 (cwd)</span>
+                <input id="cls-task-cwd" type="text" class="tel-select" placeholder="D:/projects/demo 或 /mnt/d/projects/demo" value="${escapeHtml(effCwd)}">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>本次权限档位</span>
+                <select id="cls-task-perm" class="tel-select">
+                  <option value="workspace-write" ${effPerm === 'workspace-write' ? 'selected' : ''}>workspace-write</option>
+                  <option value="read-only" ${effPerm === 'read-only' ? 'selected' : ''}>read-only</option>
+                  ${cfg.allowFullAccessCeiling ? `<option value="full-access" ${effPerm === 'full-access' ? 'selected' : ''}>full-access（高危）</option>` : ''}
+                </select>
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>指定模型（可选）</span>
+                <input id="cls-task-model" type="text" class="tel-select" placeholder="留空使用默认" value="${escapeHtml(draft.model || '')}">
+              </label>
+              <label style="display:flex;flex-direction:column;gap:4px;">
+                <span>续接会话 ID（可选）</span>
+                <input id="cls-task-resume" type="text" class="tel-select" placeholder="UUID；续接须关闭 worktree 和无痕" value="${escapeHtml(draft.resumeSessionId || '')}">
+              </label>
+            </div>
+            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:12px;">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input id="cls-task-worktree" type="checkbox" ${effWt ? 'checked' : ''}><span>本次使用 <code>--worktree</code></span></label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;"><input id="cls-task-ephemeral" type="checkbox" ${effEph ? 'checked' : ''}><span>本次 <code>--no-session-persistence</code></span></label>
+            </div>
+            <textarea id="cls-task-prompt" rows="3" style="width:100%;margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--border-subtle,rgba(128,128,128,0.28));background:var(--bg-input,transparent);color:inherit;font:inherit;font-size:12.5px;resize:vertical;" placeholder="输入要委托给本机 Claude 的明确编码、重构或测试任务…">${escapeHtml(draft.prompt || '')}</textarea>
+            <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+              <button type="button" class="ctrl-btn is-primary" data-cls-dispatch="1" ${cls.dispatching || !cli.available ? 'disabled' : ''}>${cls.dispatching ? '派发中…' : '🚀 后台派发给本机 Claude'}</button>
+            </div>`}
+          </div>
+
+          <div class="tel-card">
+            <div class="tel-card-hdr">
+              <span class="tel-card-title">📋 近期派发记录（<span id="cls-history-count">${tasks.length}</span>）</span>
+            </div>
+            <div id="cls-history">${tasksHtml}</div>
+          </div>
+        </div>`;
+      }
+
+      if (btnTelSubClaude) {
+        btnTelSubClaude.addEventListener('click', () => {
+          appState.telemetry.subView = 'claude';
+          loadTelemetryTab({ force: false });
+        }, { signal });
+      }
+      if (claudeSubagentWrap) {
+        claudeSubagentWrap.addEventListener('input', captureClaudeDraftFromDom, { signal });
+        claudeSubagentWrap.addEventListener('change', captureClaudeDraftFromDom, { signal });
+        claudeSubagentWrap.addEventListener('click', async (event) => {
+          const target = event.target;
+          if (!target || !target.closest) return;
+          if (target.closest('[data-cls-refresh]')) {
+            loadClaudeSubagentStatus({ forceProbe: true });
+            return;
+          }
+          if (target.closest('[data-cls-toggle-enable]')) {
+            const cur = Boolean(appState.claudeSubagent.data?.config?.enabled);
+            await saveClaudeSubagentConfig(
+              { enabled: !cur },
+              !cur ? '已开启 Claude 外部子代理（已向 AI 暴露 prism_claude_subagent）' : '已关闭 Claude 外部子代理'
+            );
+            return;
+          }
+          if (target.closest('[data-cls-save-cfg]')) {
+            const permEl = claudeSubagentWrap.querySelector('#cls-cfg-perm');
+            const toEl = claudeSubagentWrap.querySelector('#cls-cfg-timeout');
+            const concEl = claudeSubagentWrap.querySelector('#cls-cfg-conc');
+            const modelEl = claudeSubagentWrap.querySelector('#cls-cfg-model');
+            const wtEl = claudeSubagentWrap.querySelector('#cls-cfg-wt');
+            const ephEl = claudeSubagentWrap.querySelector('#cls-cfg-eph');
+            const fullEl = claudeSubagentWrap.querySelector('#cls-cfg-full');
+            await saveClaudeSubagentConfig({
+              defaultPermission: permEl ? permEl.value : 'workspace-write',
+              defaultTimeoutSec: toEl ? Number(toEl.value) : 300,
+              maxConcurrent: concEl ? Number(concEl.value) : 2,
+              defaultModel: modelEl ? modelEl.value : '',
+              defaultWorktree: Boolean(wtEl && wtEl.checked),
+              defaultEphemeral: Boolean(ephEl && ephEl.checked),
+              allowFullAccessCeiling: Boolean(fullEl && fullEl.checked)
+            });
+            return;
+          }
+          if (target.closest('[data-cls-dispatch]')) {
+            await dispatchClaudeSubagentTask();
+            return;
+          }
+          const cancelBtn = target.closest('[data-cls-cancel]');
+          if (cancelBtn) {
+            await cancelClaudeSubagentTask(cancelBtn.getAttribute('data-cls-cancel') || '');
+            return;
+          }
+          const resBtn = target.closest('[data-cls-resume]');
+          if (resBtn) {
+            captureClaudeDraftFromDom();
+            const sessionId = resBtn.getAttribute('data-cls-resume') || '';
+            const task = (appState.claudeSubagent.data?.tasks || []).find(item => item.sessionId === sessionId);
+            appState.claudeSubagent.draft.resumeSessionId = sessionId;
+            appState.claudeSubagent.draft.permission = task?.permission === 'read-only' ? 'read-only' : '';
+            appState.claudeSubagent.draft.worktree = false;
+            appState.claudeSubagent.draft.ephemeral = false;
+            appState.claudeSubagent.draft.cwd = task?.executionCwd || task?.cwd || appState.claudeSubagent.draft.cwd;
+            renderClaudeSubagentView();
+            showToast('已填入续接会话 ID');
+            return;
+          }
+          const copyBtn = target.closest('[data-cls-copy]');
+          if (copyBtn) {
+            const tid = copyBtn.getAttribute('data-cls-copy') || '';
+            const tk = (appState.claudeSubagent.data?.tasks || []).find((item) => item.id === tid);
+            const txt = tk?.output || tk?.outputPreview || tk?.error || '';
+            if (txt) {
+              const ok = await copyTextSafe(txt);
+              showToast(ok ? '已复制 Claude 执行输出' : '复制失败');
+            }
+          }
+        }, { signal });
+      }
+
       if (btnTelRefresh) {
         btnTelRefresh.addEventListener('click', () => {
           loadTelemetryTab({ force: true, userInitiated: true });
@@ -11797,7 +12286,7 @@
             appState.accounts.selfUpdateChecking = false;
             appState.accounts.selfUpdateInfo = info;
             renderAccounts();
-            showToast(info?.hasUpdate ? `发现新版本 ${info.latestTag}，可点击「一键更新」升级` : `当前已是最新正式版 v${info?.currentVersion || '1.3.5'}`);
+            showToast(info?.hasUpdate ? `发现新版本 ${info.latestTag}，可点击「一键更新」升级` : `当前已是最新正式版 v${info?.currentVersion || '1.3.6'}`);
           } else if (act === 'self-update-repair-ask') {
             appState.accounts.selfUpdateConfirmRepair = true;
             renderAccounts();
@@ -13379,7 +13868,7 @@
         try {
           const initRes = await sendRequest('ui/initialize', {
             protocolVersion: '2026-01-26',
-            appInfo: { name: 'prism-files', version: '1.3.5' },
+            appInfo: { name: 'prism-files', version: '1.3.6' },
             appCapabilities: {}
           }, 12000);
           appState.hostCapabilities = initRes?.hostCapabilities || {};

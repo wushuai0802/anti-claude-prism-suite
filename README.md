@@ -1,7 +1,7 @@
 # Anti-Claude Prism Suite
 
 <p align="left">
-  <img src="https://img.shields.io/badge/version-v1.3.5-2563eb?style=flat-square" alt="Version v1.3.5" />
+  <img src="https://img.shields.io/badge/version-v1.3.6-2563eb?style=flat-square" alt="Version v1.3.6" />
   <img src="https://img.shields.io/badge/edition-All--in--One%20Standalone-059669?style=flat-square" alt="Standalone Edition" />
   <img src="https://img.shields.io/badge/kernel-Anti--Claude%20v3.1.22%20Bundled-7c3aed?style=flat-square" alt="Bundled Anti-Claude v3.1.22" />
   <img src="https://img.shields.io/badge/dependencies-0%20npm%20packages-d97706?style=flat-square" alt="Zero Runtime Dependencies" />
@@ -115,7 +115,7 @@
 
 ```mermaid
 flowchart TB
-  subgraph PKG["Anti-Claude Prism Suite v1.3.5（单包独立完整版 · 零外部 npm 依赖）"]
+  subgraph PKG["Anti-Claude Prism Suite v1.3.6（单包独立完整版 · 零外部 npm 依赖）"]
     K["第 1 层 · 内置增强内核与本地 CUA Broker<br/>vendor/anti-claude/ + native/win-cua/ (v3.1.22 + 四级防抢鼠执行器 + 全局 Esc 急刹)"]
     E["第 2 层 · 棱镜前端扩展 & Chrome/Edge MV3 扩展桥<br/>extensions/prism-suite*.{css,js} + extensions/chrome-cua-bridge/"]
     P["第 3 层 · Prism 八合一工作台 & 双插件 MCP/Skills<br/>plugin/ (8 常驻工具) + plugin-cua/ (默认关闭 3 操控工具)"]
@@ -189,6 +189,17 @@ flowchart TB
 6. **Tab 8：`监控统计`（实时会话遥测 + 6 周期多维账本 + 三榜排行与导出 · 顶栏 8 页签长按拖拽排序）**
    - **双子视图（`实时监控` / `用量统计`）**：支持与顶栏混合健康度遥测胶囊双向深层直达；实时视图呈现当前活跃会话的中位吞吐速度（`tok/s`）、首字延迟（`TTFT`）、缓存命中率、上下文构成进度条、等效 API 价值估算及单步趋势明细；用量统计支持 `24h / 7d / 30d / 90d / 365d / 全部` 6 档时间窗口、活动热力图、`模型 · 工作区 · 会话` 三榜切换及一键复制 Markdown / 导出 CSV；
    - **后台 Worker 零卡顿架构与页签自定义排序**：底层 SQLite 扫描与增量账本聚合下沉至后台 `.unref()` `worker_threads` 执行（内置跨 WSL 9P 双重签名防撕裂校验），主线程 `0ms` 阻塞；工作台顶栏全部 8 个页签支持长按 `220ms` 横向拖拽排序并跨会话自动持久化（`Alt+1..8` 随新顺序动态映射）。
+
+#### 本机 Claude 外部子代理（默认关闭）
+
+在「监控统计 → Claude 子代理」手动开启后，`prism-files` 才向模型暴露 `prism_claude_subagent`；关闭后该工具从列表隐藏，不增加常驻工具上下文。子任务走用户本机 Claude Code CLI 的配置和额度，不走 Antigravity 推理。引擎不读取或复制 Claude/Codex/CC Switch 凭据。
+
+- **权限**：`read-only` 使用 `plan`，只装载 Read/Grep/Glob；`workspace-write` 使用 `acceptEdits`，另开放 Edit/Write/NotebookEdit，**不开放 Bash**；`full-access` 使用 `bypassPermissions`，必须同时开启全局上限并在本次请求显式指定，不能设为默认档位。
+- **非 OS 沙箱**：工具白名单、敏感工作目录拒绝（含联接/符号链接）和文件权限规则不等于操作系统隔离；尤其 full-access 中的 Bash 不受文件工具规则约束。工作区及本机 Claude 配置必须可信，不能把该模式当作执行不可信代码的安全边界。
+- **CLI 参数依据**：启动探测实际执行本机 `--version` / `--help`，缺少安全参数时拒绝派发，不按版本号猜测。任务使用 `--print --output-format stream-json --verbose`，提示词只经 stdin；强制空 `--strict-mcp-config --mcp-config`，禁用 hooks 和 slash commands。模型留空不传 `--model`，继承本机配置；不开放额外 `--add-dir`。
+- **会话**：支持 UUID `--resume`，以及探测支持后启用 `--worktree` / `--no-session-persistence`。续接不能同时新建 worktree 或启用无痕；工作台「续接」填回 init 事件报告的实际目录。无痕不保存 Claude 会话，但仍保留脱敏后的 Prism 调用记录，不显示续接按钮。
+- **双端与回收**：Windows 优先原生 CLI 或 npm 包的 Node 入口（不经过 cmd 字符串插值）；WSL 优先原生 CLI，也支持通过 Windows Node 启动 Windows CLI，以带随机所有权标识的 Windows PID 文件配合 `taskkill /T /F` 回收进程树。原生 Linux 使用独立进程组。缺少 Windows Node 时拒绝跨端启动；未实机验证不能由假 CLI 测试推断兼容性。
+- **记录与边界**：默认超时 300 秒（30–900）、并发 2（1–4）；配置和最近 24 条脱敏任务记录以 0600 模式原子落盘（Windows 最终访问权限取决于 ACL）。返回正文最多 16,000 字符，历史正文最多 4,000 字符；提取最终 result、会话 ID、token 用量和 CLI 报告费用。普通卸载保留配置，显式清理用户数据才删除两份 Claude 子代理 JSON。
 
 ### 四、受控电脑与浏览器操控桥（Default-Off `prism-cua` · 可视化虚拟指针 · `Esc` 急刹 · Chrome MV3 桥）
 

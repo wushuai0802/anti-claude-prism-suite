@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Prism Files MCP App Server (Clean-Room Original, MIT, Zero External Dependencies)
- * Part of Anti-Claude Prism Suite v1.3.5
+ * Part of Anti-Claude Prism Suite v1.3.6
  *
  * Implements MCP stdio JSON-RPC 2.0 + SEP-1865 MCP Apps UI resources:
  *   - Model-visible tools (strictly 8):
@@ -31,6 +31,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAccountManager } from './account-manager.mjs';
 import { createCodexSubagentManager } from './codex-subagent.mjs';
+import { createClaudeSubagentManager } from './claude-subagent.mjs';
 import { createAccountVault, resolveSafeExecCwd, resolveWslInteropEnv } from './account-vault.mjs';
 import { createClientRelauncher } from './relaunch-client.mjs';
 import { createHandoffMemoryStore } from './handoff-memory.mjs';
@@ -57,7 +58,7 @@ export const APP_URI = 'ui://prism-files/app.html';
 export const INLINE_URI = 'ui://prism-files/inline.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 export const CUA_EXTENSION_ID = 'lbmibnghmlnidfiihkegicaejaacmkca';
-const SERVER_INFO = { name: 'prism-files', version: '1.3.5' };
+const SERVER_INFO = { name: 'prism-files', version: '1.3.6' };
 const MAX_TEXT_PREVIEW_BYTES = 256 * 1024;
 const MAX_IMAGE_PREVIEW_BYTES = 4 * 1024 * 1024;
 const MAX_SAVE_BYTES = 512 * 1024;
@@ -1446,7 +1447,8 @@ export function createPrismFilesServer({
   cuaFetch = null,
   conversationsDirs = null,
   onCompanionPing = null,
-  codexSubagent: injectedCodexSubagent = null
+  codexSubagent: injectedCodexSubagent = null,
+  claudeSubagent: injectedClaudeSubagent = null
 } = {}) {
   const triggerCompanionPing = () => {
     if (typeof onCompanionPing !== 'function') return;
@@ -1521,6 +1523,11 @@ export function createPrismFilesServer({
     isWsl
   });
   const codexSubagent = injectedCodexSubagent || createCodexSubagentManager({
+    stateDir: resolvedAccountStateDir,
+    defaultRoot: defaultRoot || home,
+    platform: process.platform
+  });
+  const claudeSubagent = injectedClaudeSubagent || createClaudeSubagentManager({
     stateDir: resolvedAccountStateDir,
     defaultRoot: defaultRoot || home,
     platform: process.platform
@@ -3845,6 +3852,88 @@ export function createPrismFilesServer({
           taskId: { type: 'string', description: 'Task ID for action=status or action=cancel' }
         }
       }
+    },
+    {
+      name: 'claude_subagent_status',
+      description: 'App-only: inspect local Claude Code CLI external subagent configuration, CLI probe, and recent task list',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          forceProbe: { type: 'boolean' }
+        }
+      },
+      _meta: { ui: { visibility: ['app'] } }
+    },
+    {
+      name: 'claude_subagent_config',
+      description: 'App-only: explicitly enable/disable or update local Claude Code CLI external subagent safety bounds',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          enabled: { type: 'boolean' },
+          defaultPermission: { type: 'string', enum: ['read-only', 'workspace-write'] },
+          allowFullAccessCeiling: { type: 'boolean' },
+          defaultWorktree: { type: 'boolean' },
+          defaultEphemeral: { type: 'boolean' },
+          defaultTimeoutSec: { type: 'number' },
+          maxConcurrent: { type: 'number' },
+          defaultModel: { type: 'string' }
+        }
+      },
+      _meta: { ui: { visibility: ['app'] } }
+    },
+    {
+      name: 'claude_subagent_run',
+      description: 'App-only: dispatch a bounded coding/review task to the local Claude Code CLI external subagent',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string' },
+          cwd: { type: 'string' },
+          permission: { type: 'string', enum: ['read-only', 'workspace-write', 'full-access'] },
+          model: { type: 'string' },
+          worktree: { type: 'boolean' },
+          ephemeral: { type: 'boolean' },
+          resumeSessionId: { type: 'string' },
+          timeoutSec: { type: 'number' },
+          wait: { type: 'boolean' }
+        },
+        required: ['prompt']
+      },
+      _meta: { ui: { visibility: ['app'] } }
+    },
+    {
+      name: 'claude_subagent_cancel',
+      description: 'App-only: cancel a running local Claude Code CLI external subagent task',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          taskId: { type: 'string' }
+        },
+        required: ['taskId']
+      },
+      _meta: { ui: { visibility: ['app'] } }
+    },
+    {
+      name: 'prism_claude_subagent',
+      description:
+        'Delegate a bounded coding, refactoring, or test execution task to the user\'s local Claude Code CLI (consumes independent local Claude Code quota, zero Antigravity quota). Opt-in only; NOT an OS sandbox. read-only=plan with Read/Grep/Glob only; workspace-write=acceptEdits without Bash; full-access=bypassPermissions requires both global ceiling and explicit per-call permission. MCP and hooks disabled. Supports worktree when local --help confirms it.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['run', 'status', 'cancel'], description: 'Operation to perform (default: run)' },
+          prompt: { type: 'string', description: 'Task brief when action=run' },
+          cwd: { type: 'string', description: 'Target project directory (never credential folders)' },
+          permission: { type: 'string', enum: ['read-only', 'workspace-write', 'full-access'], description: 'CLI tool permission, NOT an OS sandbox (full-access requires explicit global ceiling)' },
+          model: { type: 'string', description: 'Optional Claude Code model override' },
+          worktree: { type: 'boolean', description: 'Run inside an isolated Git worktree to prevent concurrent edit conflicts' },
+          ephemeral: { type: 'boolean', description: 'Do not persist Claude session; redacted Prism task history remains. Incompatible with resume.' },
+          resumeSessionId: { type: 'string', description: 'Prior Claude session UUID; specify original cwd, disable worktree and ephemeral' },
+          timeoutSec: { type: 'number', description: 'Timeout in seconds (30-900)' },
+          wait: { type: 'boolean', description: 'Wait synchronously for completion (default: true for run)' },
+          taskId: { type: 'string', description: 'Task ID for action=status or action=cancel' }
+        }
+      }
     }
   ];
 
@@ -3884,6 +3973,7 @@ export function createPrismFilesServer({
     const codexSubEnabled = Boolean(codexSubagent.getConfig().enabled);
     return TOOLS.filter((t) => {
       if (t.name === 'prism_codex_subagent') return codexSubEnabled;
+      if (t.name === 'prism_claude_subagent') return Boolean(claudeSubagent.getConfig().enabled);
       const vis = t?._meta?.ui?.visibility;
       if (Array.isArray(vis) && vis.includes('app')) return true;
       if (FILE_TOOL_NAMES.has(t.name)) return exp.fileTools !== false;
@@ -5279,6 +5369,133 @@ export function createPrismFilesServer({
       }
     }
 
+    if (name === 'claude_subagent_status') {
+      const st = claudeSubagent.getStatus({ forceProbe: Boolean(args?.forceProbe) });
+      return {
+        content: [{ type: 'text', text: `Claude subagent enabled=${st.config.enabled}, cli=${st.cli.available ? st.cli.version : 'unavailable'}, running=${st.runningCount}` }],
+        structuredContent: st
+      };
+    }
+
+    if (name === 'claude_subagent_config') {
+      const nextCfg = claudeSubagent.setConfig({
+        enabled: args?.enabled,
+        defaultPermission: args?.defaultPermission,
+        allowFullAccessCeiling: args?.allowFullAccessCeiling,
+        defaultWorktree: args?.defaultWorktree,
+        defaultEphemeral: args?.defaultEphemeral,
+        defaultTimeoutSec: args?.defaultTimeoutSec,
+        maxConcurrent: args?.maxConcurrent,
+        defaultModel: args?.defaultModel
+      });
+      const st = claudeSubagent.getStatus({ forceProbe: false });
+      return {
+        content: [{ type: 'text', text: `Claude subagent config saved (enabled=${nextCfg.enabled}, default=${nextCfg.defaultPermission})` }],
+        structuredContent: { ok: true, config: nextCfg, status: st }
+      };
+    }
+
+    if (name === 'claude_subagent_run') {
+      try {
+        const res = await claudeSubagent.runTask({
+          prompt: args?.prompt || '',
+          cwd: args?.cwd || defaultRoot,
+          permission: args?.permission,
+          model: args?.model || '',
+          worktree: args?.worktree,
+          ephemeral: args?.ephemeral,
+          resumeSessionId: args?.resumeSessionId || '',
+          timeoutSec: args?.timeoutSec,
+          wait: Boolean(args?.wait)
+        });
+        return {
+          ...(!res.ok ? { isError: true } : {}),
+          content: [{ type: 'text', text: res.task?.output || res.task?.error || `Claude task ${res.task?.id || ''} (${res.task?.status || 'started'})` }],
+          structuredContent: res
+        };
+      } catch (err) {
+        const errRes = { ok: false, code: err?.code || 'CLAUDE_RUN_FAILED', error: redactSensitiveText(String(err?.message || err)) };
+        return { isError: true, content: [{ type: 'text', text: errRes.error }], structuredContent: errRes };
+      }
+    }
+
+    if (name === 'claude_subagent_cancel') {
+      const res = await claudeSubagent.cancelTask(args?.taskId || '');
+      return {
+        ...(!res.ok ? { isError: true } : {}),
+        content: [{ type: 'text', text: res.ok ? `Cancelled ${args?.taskId}` : (res.error || 'cancel failed') }],
+        structuredContent: res
+      };
+    }
+
+    if (name === 'prism_claude_subagent') {
+      if (!claudeSubagent.getConfig().enabled) {
+        const disabledRes = {
+          ok: false,
+          code: 'CLAUDE_SUBAGENT_DISABLED',
+          error: 'Claude 外部子代理默认关闭，请先在 Prism 工作台 → 监控统计中手动开启后调用'
+        };
+        return {
+          isError: true,
+          content: [{ type: 'text', text: disabledRes.error }],
+          structuredContent: disabledRes
+        };
+      }
+      const act = String(args?.action || 'run').trim().toLowerCase();
+      if (act === 'status') {
+        const task = args?.taskId ? claudeSubagent.getTask(args.taskId) : null;
+        const st = claudeSubagent.getStatus({ forceProbe: false });
+        const payload = task ? { ok: true, task, runningCount: st.runningCount } : st;
+        const recentLines = !task && Array.isArray(st.tasks) && st.tasks.length
+          ? '\n' + st.tasks.slice(0, 5).map((record) => {
+              const sec = Math.round((Number(record.durationMs) || 0) / 1000);
+              const detail = record.error ? ` | err: ${record.error.slice(0, 120)}` : (record.output ? ` | out: ${record.output.replace(/\s+/g, ' ').slice(0, 100)}` : '');
+              return `- ${record.id} [${record.status}] (${sec}s) ${record.promptPreview || ''}${detail}`;
+            }).join('\n')
+          : '';
+        const text = task
+          ? `${task.id}: ${task.status}${task.error ? `\nError: ${task.error}` : ''}${task.output ? `\n${task.output}` : ''}`
+          : `Claude subagent running=${st.runningCount}, recent=${st.tasks.length}${recentLines}`;
+        return {
+          content: [{ type: 'text', text }],
+          structuredContent: payload
+        };
+      }
+      if (act === 'cancel') {
+        const res = await claudeSubagent.cancelTask(args?.taskId || '');
+        return {
+          ...(!res.ok ? { isError: true } : {}),
+          content: [{ type: 'text', text: res.ok ? `Cancelled ${args?.taskId}` : (res.error || 'failed') }],
+          structuredContent: res
+        };
+      }
+      if (act !== 'run') {
+        return { isError: true, content: [{ type: 'text', text: '不支持的 Claude 子代理操作' }], structuredContent: { ok: false, code: 'UNSUPPORTED_ACTION' } };
+      }
+      try {
+        const res = await claudeSubagent.runTask({
+          prompt: args?.prompt || '',
+          cwd: args?.cwd || defaultRoot,
+          permission: args?.permission,
+          model: args?.model || '',
+          worktree: args?.worktree,
+          ephemeral: args?.ephemeral,
+          resumeSessionId: args?.resumeSessionId || '',
+          timeoutSec: args?.timeoutSec,
+          wait: args?.wait !== false
+        });
+        const record = res.task || {};
+        return {
+          ...(!res.ok ? { isError: true } : {}),
+          content: [{ type: 'text', text: record.output || record.error || `Claude subagent ${record.id || ''} (${record.status || 'done'})` }],
+          structuredContent: res
+        };
+      } catch (err) {
+        const errRes = { ok: false, code: err?.code || 'CLAUDE_RUN_FAILED', error: redactSensitiveText(String(err?.message || err)) };
+        return { isError: true, content: [{ type: 'text', text: errRes.error }], structuredContent: errRes };
+      }
+    }
+
     throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32601 });
   }
 
@@ -5392,6 +5609,7 @@ export function createPrismFilesServer({
     modelHub,
     clientRelauncher,
     codexSubagent,
+    claudeSubagent,
     close: () => {
       unregisterExitCleanup();
       try { handoffMemory?.close?.(); } catch {}

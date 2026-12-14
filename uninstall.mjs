@@ -44,6 +44,8 @@ const PURGE_USER_DATA_FILES = [
   'accounts-registry.json',
   'codex-subagent.json',
   'codex-subagent-tasks.json',
+  'claude-subagent.json',
+  'claude-subagent-tasks.json',
   'telemetry-ledger-v1.json',
   'github-etag-cache.json',
   'upstream-cache.json',

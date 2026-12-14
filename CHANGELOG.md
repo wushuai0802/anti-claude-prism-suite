@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.6 - 2026-12-14
+
+- **新增本机 Claude 外部子代理 `prism_claude_subagent`（默认关闭，[claude-subagent.mjs](plugin/server/claude-subagent.mjs) / [index.mjs](plugin/server/index.mjs) / [app.html](plugin/ui/app.html)）**：
+  - **手动开启才暴露**：在「监控统计 → Claude 子代理」开启后才向模型列出该工具，关闭时隐藏且调用直接返回 `CLAUDE_SUBAGENT_DISABLED`；任务走本机 Claude Code CLI 的配置与额度，不消耗 Antigravity 额度，不读取或复制 Claude / Codex / CC Switch 凭据。
+  - **三档权限**：`read-only`（plan，仅 Read/Grep/Glob）、`workspace-write`（acceptEdits，另开放 Edit/Write/NotebookEdit，不开放 Bash）、`full-access`（bypassPermissions，需同时开启全局上限并在本次请求显式指定，不能设为默认）；始终禁用 hooks、slash commands、外部 MCP、Agent/Task/Skill 与联网工具，并拒绝读写 `.claude` / `.codex` / `.cc-switch` / `.ssh` / `.env*` / 私钥等敏感路径。这是 CLI 工具权限，不是操作系统沙箱。
+  - **会话与回收**：支持 UUID 续接、`--worktree` 隔离与无痕模式（探测到 CLI 支持时启用）；默认超时 300 秒（30–900）、并发 2（1–4）；Windows 用 `taskkill /T /F`、WSL 经 Windows Node 启动并按 PID 文件回收进程树；最近 24 条脱敏任务记录以 0600 原子落盘，显式清理用户数据时随 [uninstall.mjs](uninstall.mjs) / [PrismSuiteInstaller.cs](installer/win/PrismSuiteInstaller.cs) 一并删除。
+- **验证**：全量 **86/86** 单测全绿；本机 Claude Code `2.1.346` 实测通过 Windows 只读读取、工作区写入、只读模式拒绝写入、凭据目录读取被拒、会话续接，以及 WSL 经 Windows CLI 的只读任务。
+
 ## 1.3.5 - 2026-12-13
 
 - **内置内核升级 `Anti-Claude v3.1.22`（Antigravity v2.40.0 模型选择器适配）与翻译缓存清空竞态修复（[custom.js](vendor/anti-claude/user/custom.js) / [i18n.json](vendor/anti-claude/core/i18n.json) / [daemon.mjs](vendor/anti-claude/core/daemon.mjs) / [upstream.json](upstream.json)）**：

@@ -146,6 +146,8 @@ const PRISM_PROTECTED_FILES = new Set([
   'cua-vault.json',
   'cua-settings.json',
   'codex-subagent.json',
+  'claude-subagent.json',
+  'claude-subagent-tasks.json',
   'ui-prefs.json'
 ]);
 

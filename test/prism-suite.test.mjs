@@ -525,6 +525,7 @@ test('v0.4.1 audit security guards block NTFS ADS, UNC bypasses, secret-slice le
     const explicitTarget = path.join(pluginsRoot, 'prism-files');
     const ins = installPlugin({ pluginsDir: explicitTarget });
     assert.equal(ins.targetDir, explicitTarget);
+    assert.equal(fs.readFileSync(path.join(explicitTarget, 'server', 'claude-subagent.mjs'), 'utf8'), fs.readFileSync(path.join(REPO, 'plugin', 'server', 'claude-subagent.mjs'), 'utf8'));
     assert.equal(fs.existsSync(path.join(explicitTarget, 'prism-files')), false);
     const un = uninstallPlugin({ pluginsDir: explicitTarget });
     assert.deepEqual(un.removed, [explicitTarget]);
@@ -1557,7 +1558,7 @@ test('v0.5.0 polish: incremental quota bridge, auto-capture uncaptured account w
     const pkgJson = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
     const pluginJson = JSON.parse(fs.readFileSync(path.join(REPO, 'plugin', 'plugin.json'), 'utf8'));
 
-    assert.equal(pkgJson.version, '1.3.5');
+    assert.equal(pkgJson.version, '1.3.6');
     assert.equal(pluginJson.version, pkgJson.version);
     assert.ok(Array.isArray(pluginJson.suggested_prompts) && pluginJson.suggested_prompts.length <= 3);
     assert.equal(Object.keys(pkgJson.dependencies || {}).length, 0, 'Must maintain zero external runtime npm dependencies');
@@ -2461,6 +2462,423 @@ test('v0.7.0 Phase 1: 7-upstream CUA radar, 3 bundled progressive skills, SQLite
     );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+
+test('Claude subagent: permission mapping, sensitive paths, CLI flags and resume combinations', async () => {
+  const { buildClaudePrintArgs, resolveClaudePermission, validateClaudeTaskCwd, claudeTaskSettings } = await import('../plugin/server/claude-subagent.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-claude-args-'));
+  try {
+    const base = { mcpConfigFile: path.join(tmp, 'mcp.json'), settingsFile: path.join(tmp, 'settings.json') };
+    for (const [permission, mode] of [['read-only', 'plan'], ['workspace-write', 'acceptEdits'], ['full-access', 'bypassPermissions']]) {
+      const args = buildClaudePrintArgs({ ...base, permission });
+      assert.equal(args[args.indexOf('--permission-mode') + 1], mode);
+      assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json');
+      for (const flag of ['--print', '--verbose', '--strict-mcp-config', '--mcp-config', '--settings', '--disable-slash-commands']) assert.ok(args.includes(flag));
+      assert.ok(!args.includes('--model'));
+      if (permission !== 'full-access') {
+        const tools = args[args.indexOf('--tools') + 1].split(',');
+        assert.ok(!tools.includes('Bash'));
+        assert.equal(args[args.indexOf('--allowedTools') + 1], tools.join(','));
+        assert.ok(args[args.indexOf('--disallowedTools') + 1].includes('Bash'));
+        if (permission === 'read-only') assert.deepEqual(tools, ['Read', 'Grep', 'Glob']);
+      }
+    }
+    assert.throws(() => resolveClaudePermission('full-access', {}), { code: 'FULL_ACCESS_DENIED' });
+    assert.equal(resolveClaudePermission('full-access', { allowFullAccessCeiling: true }).permissionMode, 'bypassPermissions');
+    assert.equal(resolveClaudePermission(undefined, { defaultPermission: 'full-access', allowFullAccessCeiling: true }).permission, 'workspace-write');
+    assert.throws(() => resolveClaudePermission('unsafe', {}), { code: 'UNSUPPORTED_PERMISSION' });
+    const session = '12345678-1234-1234-1234-123456789abc';
+    const resume = buildClaudePrintArgs({ ...base, resumeSessionId: session, model: 'sonnet' });
+    assert.equal(resume[resume.indexOf('--resume') + 1], session);
+    assert.equal(resume[resume.indexOf('--model') + 1], 'sonnet');
+    assert.throws(() => buildClaudePrintArgs({ ...base, resumeSessionId: 'bad & id' }), { code: 'INVALID_RESUME_ID' });
+    assert.throws(() => buildClaudePrintArgs({ ...base, model: '--dangerous' }), { code: 'INVALID_MODEL' });
+    for (const option of ['ephemeral', 'worktree']) assert.throws(() => buildClaudePrintArgs({ ...base, resumeSessionId: session, [option]: true }), { code: 'INCOMPATIBLE_SESSION_OPTIONS' });
+    assert.ok(buildClaudePrintArgs({ ...base, ephemeral: true }).includes('--no-session-persistence'));
+    assert.ok(buildClaudePrintArgs({ ...base, worktree: true }).includes('--worktree'));
+    for (const directory of ['.claude', '.cc-switch', '.codex', '.ssh', '.aws', '.gnupg', '.gemini', 'prism-suite']) {
+      assert.throws(() => validateClaudeTaskCwd(path.join(tmp, directory)), { code: 'SENSITIVE_CWD_BLOCKED' });
+    }
+    assert.throws(() => validateClaudeTaskCwd(os.homedir()), { code: 'SENSITIVE_CWD_BLOCKED' });
+    assert.throws(() => validateClaudeTaskCwd(path.join(tmp, 'missing')), { code: 'CWD_NOT_FOUND' });
+    const protectedDir = path.join(tmp, '.claude');
+    fs.mkdirSync(protectedDir);
+    const link = path.join(tmp, 'alias');
+    fs.symlinkSync(protectedDir, link, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.throws(() => validateClaudeTaskCwd(link), { code: 'SENSITIVE_CWD_BLOCKED' });
+    assert.equal(validateClaudeTaskCwd(tmp), fs.realpathSync.native(tmp));
+    const settings = claudeTaskSettings();
+    assert.equal(settings.disableAllHooks, true);
+    assert.ok(settings.permissions.deny.includes('Read(**/.claude/**)'));
+    assert.ok(settings.permissions.deny.includes('Write(**/.ssh/**)'));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Claude subagent: stream-json terminal result, usage and error handling', async () => {
+  const { parseClaudeStreamJsonEvents } = await import('../plugin/server/claude-subagent.mjs');
+  const session = '12345678-1234-1234-1234-123456789abc';
+  const result = parseClaudeStreamJsonEvents([
+    'not json', '{broken', 'null',
+    JSON.stringify({ type: 'system', subtype: 'init', session_id: session }),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'draft' }, { type: 'tool_use', input: { secret: 'not output' } }] } }),
+    JSON.stringify({ type: 'result', subtype: 'success', result: '最终结果', usage: { input_tokens: 11, output_tokens: 7, cache_read_input_tokens: 5, secret: 'not output' }, total_cost_usd: 0.03 })
+  ].join('\r\n'));
+  assert.equal(result.sessionId, session);
+  assert.equal(result.lastAgentMessage, '最终结果');
+  assert.equal(result.resultSeen, true);
+  assert.equal(result.isError, false);
+  assert.deepEqual(result.usage, { input_tokens: 11, output_tokens: 7, cache_read_input_tokens: 5 });
+  assert.equal(result.totalCostUsd, 0.03);
+  const failed = parseClaudeStreamJsonEvents(JSON.stringify({ type: 'result', is_error: true, errors: ['Bearer abcdefghijklmno'], usage: { input_tokens: -2 } }));
+  assert.equal(failed.isError, true);
+  assert.match(failed.errorText, /REDACTED/);
+  assert.equal(failed.usage, null);
+  const large = parseClaudeStreamJsonEvents('x'.repeat(600000) + '\n' + JSON.stringify({ type: 'result', subtype: 'success', result: 'tail result' }));
+  assert.equal(large.lastAgentMessage, 'tail result');
+});
+
+async function createClaudeFixture(tmp, { hold = false, resultError = false, missingResult = false, terminateImpl } = {}) {
+  const { createClaudeSubagentManager } = await import('../plugin/server/claude-subagent.mjs');
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const calls = [];
+  const secret = 'sk-ant-secret1234567890abcdefgh';
+  const manager = createClaudeSubagentManager({
+    stateDir: path.join(tmp, 'state'), defaultRoot: tmp,
+    probeImpl: () => ({ available: true, mode: 'native', command: 'fake-claude', argsPrefix: ['fake-entry'], capabilities: { worktree: true, ephemeral: true, resume: true } }),
+    terminateImpl: terminateImpl || (async child => { child.kill('SIGKILL'); }),
+    spawnImpl(command, args, options) {
+      const child = new EventEmitter();
+      child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      child.kill = signal => { child.killedWith = signal; child.emit('close', null); };
+      const call = { command, args, options, child, stdin: '' };
+      calls.push(call);
+      child.stdin.on('data', chunk => { call.stdin += chunk.toString('utf8'); });
+      assert.deepEqual(JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8')), { mcpServers: {} });
+      assert.equal(JSON.parse(fs.readFileSync(args[args.indexOf('--settings') + 1], 'utf8')).disableAllHooks, true);
+      if (!hold) queueMicrotask(() => {
+        child.stdout.write('x'.repeat(550000) + '\n');
+        const text = JSON.stringify({ type: 'system', subtype: 'init', session_id: '12345678-1234-1234-1234-123456789abc' }) + '\n';
+        child.stdout.write(text);
+        if (!missingResult) {
+          const output = Buffer.from(JSON.stringify({ type: 'result', subtype: resultError ? 'error_during_execution' : 'success', is_error: resultError,
+            result: '完成 ' + secret + ' ' + 'x'.repeat(17000), errors: resultError ? ['执行失败 ' + secret] : [], usage: { input_tokens: 9, output_tokens: 2 } }) + '\n');
+          const split = output.indexOf(Buffer.from('完成')) + 1;
+          child.stdout.write(output.subarray(0, split)); child.stdout.write(output.subarray(split));
+        }
+        child.emit('close', 0);
+      });
+      return child;
+    }
+  });
+  return { manager, calls, secret };
+}
+
+test('Claude subagent: default-off MCP gate, fake execution, redacted history and resume', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-claude-run-'));
+  let server;
+  try {
+    const { manager, calls, secret } = await createClaudeFixture(tmp);
+    assert.equal(manager.getConfig().enabled, false);
+    assert.throws(() => manager.runTask({ prompt: 'Run tests' }), { code: 'CLAUDE_SUBAGENT_DISABLED' });
+    server = createPrismFilesServer({ dataDir: path.join(tmp, 'data'), homeDir: tmp, defaultRoot: tmp, accountStateDir: path.join(tmp, 'state'), claudeSubagent: manager });
+    const list = async () => (await server.handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })).result.tools.map(tool => tool.name);
+    assert.ok(!(await list()).includes('prism_claude_subagent'));
+    const deniedConfig = await server.handleRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'claude_subagent_config', arguments: { enabled: true } } });
+    assert.equal(deniedConfig.result?.isError, true);
+    assert.equal(deniedConfig.result?.structuredContent?.code, 'APP_ONLY_FORBIDDEN');
+    assert.equal(manager.getConfig().enabled, false);
+    for (const action of ['run', 'status', 'cancel']) {
+      const off = await server.handleToolCall('prism_claude_subagent', { action, prompt: 'Run tests' });
+      assert.equal(off.structuredContent.code, 'CLAUDE_SUBAGENT_DISABLED');
+      assert.equal(off.isError, true);
+    }
+    manager.setConfig({ enabled: true });
+    assert.ok((await list()).includes('prism_claude_subagent'));
+    assert.ok(!(await list()).includes('prism_codex_subagent'));
+    const response = await server.handleToolCall('prism_claude_subagent', { prompt: '检查 ' + secret + ' & echo danger', wait: true });
+    assert.equal(response.structuredContent.ok, true);
+    const task = response.structuredContent.task;
+    assert.match(task.output, /^完成 \[REDACTED/);
+    assert.equal(task.output.length, 16000);
+    assert.deepEqual(task.usage, { input_tokens: 9, output_tokens: 2 });
+    assert.equal(calls[0].stdin, '检查 ' + secret + ' & echo danger\n');
+    assert.ok(!calls[0].args.some(arg => arg.includes(secret)));
+    assert.equal(calls[0].args[0], 'fake-entry');
+    assert.equal(calls[0].options.cwd, fs.realpathSync.native(tmp));
+    assert.ok(!JSON.stringify(response).includes(secret));
+    const historyRaw = fs.readFileSync(manager.tasksFile, 'utf8');
+    assert.ok(!historyRaw.includes(secret));
+    assert.equal(JSON.parse(historyRaw).tasks[0].output.length, 4000);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(manager.tasksFile).mode & 0o777, 0o600);
+    const restarted = (await createClaudeFixture(tmp)).manager;
+    assert.equal(restarted.getTask(task.id).sessionId, task.sessionId);
+    const resumed = await manager.runTask({ prompt: '继续检查', resumeSessionId: task.sessionId, wait: true });
+    assert.equal(resumed.ok, true);
+    assert.equal(calls[1].args[calls[1].args.indexOf('--resume') + 1], task.sessionId);
+    const ephemeral = await manager.runTask({ prompt: '临时检查', ephemeral: true, wait: true });
+    assert.equal(ephemeral.task.sessionId, '');
+    const isolated = await manager.runTask({ prompt: '隔离修改', worktree: true, wait: true });
+    assert.equal(isolated.task.worktree, true);
+    assert.equal(calls[3].args[calls[3].args.indexOf('--worktree') + 1], 'prism-' + isolated.task.id);
+    assert.throws(() => manager.runTask({ prompt: 'Full fake task', permission: 'full-access' }), { code: 'FULL_ACCESS_DENIED' });
+    manager.setConfig({ allowFullAccessCeiling: true });
+    assert.equal((await manager.runTask({ prompt: 'Full fake task', permission: 'full-access', wait: true })).ok, true);
+    assert.ok(calls.at(-1).args.includes('bypassPermissions'));
+    await manager.runTask({ prompt: 'Default fake task', wait: true });
+    assert.ok(calls.at(-1).args.includes('acceptEdits'));
+    const invalidAction = await server.handleToolCall('prism_claude_subagent', { action: 'oops', prompt: 'Must not run' });
+    assert.equal(invalidAction.structuredContent.code, 'UNSUPPORTED_ACTION');
+    assert.equal(fs.existsSync(path.join(tmp, 'state', 'claude-subagent-runtime')), false);
+    manager.setConfig({ enabled: false });
+    assert.ok(!(await list()).includes('prism_claude_subagent'));
+    fs.writeFileSync(manager.configFile, '{broken');
+    assert.throws(() => manager.setConfig({ enabled: true }), { code: 'CONFIG_READ_FAILED_WRITE_BLOCKED' });
+    assert.equal(fs.readFileSync(manager.configFile, 'utf8'), '{broken');
+    assert.equal(manager.getConfig().enabled, false);
+  } finally {
+    server?.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Claude subagent: concurrency, cancellation and deterministic timeout cleanup', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-claude-timeout-'));
+  try {
+    const fixture = await createClaudeFixture(tmp, { hold: true });
+    const { manager, calls } = fixture;
+    manager.setConfig({ enabled: true, maxConcurrent: 1, defaultTimeoutSec: 30 });
+    const waiting = manager.runTask({ prompt: 'Long fake task', wait: true });
+    assert.throws(() => manager.runTask({ prompt: 'Another task' }), { code: 'MAX_CONCURRENT_REACHED' });
+    const other = (await createClaudeFixture(tmp, { hold: true })).manager;
+    const running = manager.getStatus().tasks[0];
+    assert.equal(other.cancelTask(running.id).code, 'TASK_OWNED_BY_OTHER_PROCESS');
+    context.mock.timers.tick(30000);
+    const timeout = await waiting;
+    assert.equal(timeout.ok, false);
+    assert.equal(timeout.task.status, 'timeout');
+    assert.equal(calls[0].child.killedWith, 'SIGKILL');
+    assert.equal(manager.getStatus().runningCount, 0);
+    const next = manager.runTask({ prompt: 'Cancel fake task', wait: true });
+    const active = manager.getStatus().tasks.find(task => task.status === 'running');
+    const cancelled = await manager.cancelTask(active.id);
+    assert.equal(cancelled.task.status, 'cancelled');
+    assert.equal((await next).task.status, 'cancelled');
+    assert.equal(calls[1].child.killedWith, 'SIGKILL');
+    assert.equal(fs.existsSync(path.join(tmp, 'state', 'claude-subagent-runtime')), false);
+    calls[1].child.stdout.write(JSON.stringify({ type: 'result', result: 'too late' }) + '\n');
+    assert.equal(manager.getTask(active.id).status, 'cancelled');
+  } finally {
+    context.mock.timers.reset();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Claude subagent: fail closed on result errors, unsupported features and unavailable CLI', async () => {
+  const { createClaudeSubagentManager } = await import('../plugin/server/claude-subagent.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-claude-errors-'));
+  try {
+    for (const options of [{ resultError: true }, { missingResult: true }]) {
+      const { manager } = await createClaudeFixture(tmp, options);
+      manager.setConfig({ enabled: true });
+      const result = await manager.runTask({ prompt: 'fake failure', wait: true });
+      assert.equal(result.ok, false);
+      assert.equal(result.task.status, 'failed');
+      assert.ok(result.task.error);
+    }
+    for (const available of [false, true]) {
+      const manager = createClaudeSubagentManager({ stateDir: path.join(tmp, 'other'), defaultRoot: tmp,
+        probeImpl: () => ({ available, command: 'fake', capabilities: {} }),
+        spawnImpl: () => { assert.fail('Unsupported invocation must not start'); } });
+      manager.setConfig({ enabled: true });
+      assert.throws(() => manager.runTask({ prompt: 'fake', worktree: true }), { code: available ? 'CLAUDE_OPTION_UNSUPPORTED' : 'CLAUDE_CLI_NOT_FOUND' });
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Claude subagent: native and Windows process-tree termination arguments', async () => {
+  const { terminateClaudeProcessTree } = await import('../plugin/server/claude-subagent.mjs');
+  const { EventEmitter } = await import('node:events');
+  const kills = [];
+  await terminateClaudeProcessTree({ pid: 1234 }, { platform: 'linux', killImpl: (...args) => kills.push(args) });
+  assert.deepEqual(kills, [[-1234, 'SIGKILL']]);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-claude-kill-'));
+  try {
+    const pidFile = path.join(tmp, 'pid.json');
+    fs.writeFileSync(pidFile, JSON.stringify({ pid: 4321, token: 'owner-token' }));
+    const invocations = [];
+    const spawnImpl = (command, args, options) => {
+      invocations.push({ command, args, options });
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit('close', 0));
+      return child;
+    };
+    await terminateClaudeProcessTree({ pid: 5678 }, { platform: 'win32', spawnImpl });
+    await terminateClaudeProcessTree({ pid: 9999 }, { platform: 'linux', useWindowsPaths: true, pidFile, token: 'owner-token', spawnImpl });
+    assert.deepEqual(invocations[0].args, ['/PID', '5678', '/T', '/F']);
+    assert.equal(invocations[0].options.windowsHide, true);
+    assert.equal(invocations[1].command, '/mnt/c/Windows/System32/taskkill.exe');
+    assert.deepEqual(invocations[1].args, ['/PID', '4321', '/T', '/F']);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Claude subagent: CLI help capability detection across native, npm and WSL paths', async () => {
+  const { resolveClaudeCliInvocation } = await import('../plugin/server/claude-subagent.mjs');
+  const help = ['--print', '--output-format', 'stream-json', '--verbose', '--permission-mode', '--tools', '--allowedTools', '--disallowedTools', '--strict-mcp-config', '--mcp-config', '--settings', '--disable-slash-commands', '--safe-mode', '--setting-sources', '--model', 'acceptEdits', 'plan', 'bypassPermissions', '--worktree', '--resume', '--no-session-persistence'].join('\n');
+  const calls = [];
+  const probeSync = (command, args) => { calls.push({ command, args }); return { status: 0, stdout: args.at(-1) === '--help' ? help : '2.1.346 (fake Claude Code)' }; };
+  const native = resolveClaudeCliInvocation({ platform: 'linux', env: { PATH: '/opt/prism/bin' },
+    existsImpl: file => file === '/opt/prism/bin/claude', realpathImpl: file => file, readdirImpl: () => [], probeSync });
+  assert.equal(native.available, true);
+  assert.equal(native.command, '/opt/prism/bin/claude');
+  assert.deepEqual(native.capabilities, { worktree: true, ephemeral: true, resume: true });
+  const npmDir = 'C:\\Users\\Example User\\AppData\\Roaming\\npm';
+  const entry = path.win32.join(npmDir, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js');
+  const win = resolveClaudeCliInvocation({ platform: 'win32', env: { PATH: npmDir },
+    existsImpl: file => [entry, process.execPath].includes(file), readdirImpl: () => [], probeSync });
+  assert.equal(win.mode, 'native-node');
+  assert.deepEqual(win.argsPrefix, [entry]);
+  const wslDir = '/mnt/c/Users/Example User/AppData/Roaming/npm';
+  const wslEntry = wslDir + '/node_modules/@anthropic-ai/claude-code/cli.js';
+  const wsl = resolveClaudeCliInvocation({ platform: 'linux', env: { PATH: wslDir, WSL_DISTRO_NAME: 'Ubuntu' },
+    existsImpl: file => [wslEntry, wslDir + '/claude', '/mnt/c/Program Files/nodejs/node.exe'].includes(file),
+    realpathImpl: file => file, readdirImpl: () => [], probeSync });
+  assert.equal(wsl.mode, 'wsl-win-node');
+  assert.equal(wsl.useWindowsPaths, true);
+  assert.equal(wsl.argsPrefix[0], 'C:\\Users\\Example User\\AppData\\Roaming\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js');
+  for (const [platform, dir] of [['win32', npmDir], ['linux', wslDir]]) {
+    const exe = (platform === 'win32' ? path.win32 : path.posix).join(dir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+    const modern = resolveClaudeCliInvocation({ platform, env: { PATH: dir, WSL_DISTRO_NAME: 'Ubuntu' },
+      existsImpl: file => file === exe, probeSync });
+    assert.equal(modern.command, exe);
+    assert.equal(modern.useWindowsPaths, platform === 'linux');
+    assert.deepEqual(modern.argsPrefix, []);
+    for (const flag of ['--safe-mode', '--setting-sources', '--strict-mcp-config', 'stream-json']) {
+      const unsafe = resolveClaudeCliInvocation({ platform, env: { PATH: dir, WSL_DISTRO_NAME: 'Ubuntu' },
+        existsImpl: file => file === exe, probeSync: () => ({ status: 0, stdout: help.replace(flag, '') }) });
+      assert.equal(unsafe.available, false);
+    }
+  }
+  assert.ok(calls.every(call => ['--help', '--version'].includes(call.args.at(-1))));
+  const unsupported = resolveClaudeCliInvocation({ platform: 'linux', env: { PATH: '/opt/prism/bin' },
+    existsImpl: file => file === '/opt/prism/bin/claude', realpathImpl: file => file,
+    probeSync: (_command, args) => ({ status: 0, stdout: args.at(-1) === '--help' ? help.replace('--tools', '') : 'fake' }) });
+  assert.equal(unsupported.available, false);
+});
+
+test('Claude subagent: real subprocess with fake CLI only, stdin and terminal JSON', async () => {
+  const { createClaudeSubagentManager } = await import('../plugin/server/claude-subagent.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-claude-fake-cli-'));
+  try {
+    const fake = path.join(tmp, 'fake-cli.mjs');
+    fs.writeFileSync(fake, [
+      "import fs from 'node:fs';",
+      "const args = process.argv.slice(2);",
+      "const mcp = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8'));",
+      "if (Object.keys(mcp.mcpServers).length) throw new Error('MCP not isolated');",
+      "let prompt='';process.stdin.setEncoding('utf8');process.stdin.on('data',chunk=>prompt+=chunk);",
+      "process.stdin.on('end',()=>{",
+      "console.log(JSON.stringify({type:'system',subtype:'init',cwd:process.cwd(),session_id:'12345678-1234-1234-1234-123456789abc'}));",
+      "console.log(JSON.stringify({type:'result',subtype:'success',result:'FAKE: '+prompt.trim(),usage:{input_tokens:1,output_tokens:2}}));",
+      "});"
+    ].join('\n'));
+    const manager = createClaudeSubagentManager({ stateDir: path.join(tmp, 'state'), defaultRoot: tmp,
+      probeImpl: () => ({ available: true, command: process.execPath, argsPrefix: [fake], mode: 'native', capabilities: {} }) });
+    manager.setConfig({ enabled: true });
+    const result = await manager.runTask({ prompt: '中文 & | ^ % ! 仅作为 stdin', permission: 'read-only', wait: true });
+    assert.equal(result.ok, true);
+    assert.equal(result.task.output, 'FAKE: 中文 & | ^ % ! 仅作为 stdin');
+    assert.equal(result.task.executionCwd, fs.realpathSync.native(tmp));
+    assert.deepEqual(result.task.usage, { input_tokens: 1, output_tokens: 2 });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Claude subagent: strict switches, cross-host paths, and no shell or MCP in restricted modes', async () => {
+  const { claudeHostPath, buildClaudePrintArgs, resolveClaudePermission, validateClaudeTaskCwd, claudeTaskSettings } = await import('../plugin/server/claude-subagent.mjs');
+  assert.equal(claudeHostPath('D:\\Docs and tests\\中文', 'Ubuntu'), '/mnt/d/Docs and tests/中文');
+  assert.equal(claudeHostPath('\\\\wsl.localhost\\Ubuntu\\tmp\\code', 'Ubuntu'), '/tmp/code');
+  assert.equal(claudeHostPath('\\\\wsl$\\Ubuntu\\tmp\\code', 'Ubuntu'), '/tmp/code');
+  assert.equal(claudeHostPath('D:\\code'), 'D:\\code');
+  assert.throws(() => validateClaudeTaskCwd(path.parse(process.cwd()).root), { code: 'SENSITIVE_CWD_BLOCKED' });
+  for (const ceiling of ['false', 'true', 1, {}]) {
+    assert.throws(() => resolveClaudePermission('full-access', { allowFullAccessCeiling: ceiling }), { code: 'FULL_ACCESS_DENIED' });
+  }
+  for (const permission of ['read-only', 'workspace-write']) {
+    const args = buildClaudePrintArgs({ permission, mcpConfigFile: 'empty.json', settingsFile: 'rules.json' });
+    assert.ok(args.includes('--safe-mode') && args.includes('--strict-mcp-config'));
+    assert.equal(args[args.indexOf('--setting-sources') + 1], 'user');
+    assert.ok(!args.includes('--add-dir'));
+    assert.deepEqual(args[args.indexOf('--tools') + 1].split(','), permission === 'read-only'
+      ? ['Read', 'Grep', 'Glob'] : ['Read', 'Grep', 'Glob', 'Edit', 'Write', 'NotebookEdit']);
+    for (const tool of ['Bash', 'PowerShell', 'Agent', 'Task', 'Skill']) assert.ok(args[args.indexOf('--disallowedTools') + 1].split(',').includes(tool));
+  }
+  for (const rule of ['Read(~/.cc-switch/**)', 'Read(//**/.ssh/**)', 'Edit(**/.codex/**)', 'Read(**/.claude.json)']) {
+    assert.ok(claudeTaskSettings().permissions.deny.includes(rule));
+  }
+});
+
+test('Claude subagent: reserve capacity after probing, reject unsafe histories and revoked ceilings', async () => {
+  const { createClaudeSubagentManager } = await import('../plugin/server/claude-subagent.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-cld-race-'));
+  try {
+    const { manager } = await createClaudeFixture(tmp, { hold: true });
+    manager.setConfig({ enabled: 'false', allowFullAccessCeiling: 'false' });
+    assert.equal(manager.getConfig().enabled, false);
+    assert.equal(manager.getConfig().allowFullAccessCeiling, false);
+    manager.setConfig({ enabled: true, maxConcurrent: 1, allowFullAccessCeiling: true });
+    const contender = onProbe => createClaudeSubagentManager({
+      stateDir: path.join(tmp, 'state'), defaultRoot: tmp,
+      probeImpl() { onProbe(); return { available: true, command: 'fake' }; },
+      spawnImpl() { assert.fail('No child may start'); }
+    });
+    const racer = contender(() => manager.runTask({ prompt: 'first' }));
+    assert.throws(() => racer.runTask({ prompt: 'second' }), { code: 'MAX_CONCURRENT_REACHED' });
+    assert.equal(manager.getStatus().runningCount, 1);
+    await manager.cancelTask(manager.getStatus().tasks[0].id);
+    const revoked = contender(() => manager.setConfig({ allowFullAccessCeiling: false }));
+    assert.throws(() => revoked.runTask({ prompt: 'full fake', permission: 'full-access' }), { code: 'FULL_ACCESS_DENIED' });
+    fs.writeFileSync(manager.tasksFile, 'broken');
+    assert.throws(() => manager.runTask({ prompt: 'bad history' }), { code: 'CLAUDE_HISTORY_UNAVAILABLE' });
+    assert.equal(fs.readFileSync(manager.tasksFile, 'utf8'), 'broken');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('Claude subagent: an upstream retry and unconfirmed cleanup are reported accurately', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prism-cld-timeout-'));
+  try {
+    const { manager, calls } = await createClaudeFixture(tmp, { hold: true, terminateImpl: async () => { throw Error('taskkill failed'); } });
+    manager.setConfig({ enabled: true });
+    const waiting = manager.runTask({ prompt: 'fake timeout', timeoutSec: 30, wait: true });
+    calls[0].child.stdout.write(JSON.stringify({ type: 'system', subtype: 'api_retry', error_status: 502 }) + '\n');
+    context.mock.timers.tick(30000);
+    const result = await waiting;
+    assert.equal(result.task.status, 'timeout');
+    assert.match(result.task.error, /HTTP 502.*回收未确认/);
+    assert.doesNotMatch(result.task.error, /已回收/);
+  } finally { context.mock.timers.reset(); fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('Claude subagent: workbench and installer integration stays symmetric', () => {
+  const html = fs.readFileSync(path.join(REPO, 'plugin/ui/app.html'), 'utf8');
+  assert.match(html, /id="btn-tel-sub-claude"/);
+  assert.match(html, /id="claude-subagent-wrap"/);
+  assert.match(html, /Claude Code 没有 OS 级沙箱/);
+  for (const action of ['status', 'config', 'run', 'cancel']) assert.ok(html.includes("callServerTool('claude_subagent_" + action + "'"));
+  for (const file of ['installer/win/PrismSuiteInstaller.cs', 'uninstall.mjs', 'plugin/server/redact-shared.mjs']) {
+    const source = fs.readFileSync(path.join(REPO, file), 'utf8');
+    for (const name of ['claude-subagent.json', 'claude-subagent-tasks.json']) assert.ok(source.includes(name));
   }
 });
 
@@ -10966,6 +11384,8 @@ test('Test 74: Total audit P1/P2 install/uninstall/subagent/AGM/radar fixes (#6 
       'accounts.json',
       'codex-subagent.json',
       'codex-subagent-tasks.json',
+      'claude-subagent.json',
+      'claude-subagent-tasks.json',
       'handoff-catalog.json',
       'handoff-snapshot.json',
       'telemetry-ledger-v1.json',
